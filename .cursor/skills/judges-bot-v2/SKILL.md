@@ -95,6 +95,8 @@ journalctl -u judges-bot -f
 
 ## Изменения 2026-11-14
 
+- На31.128.41.221 восстановлен изолированный cursorvpn/tinyproxy для Telegram и health timer из deploy; TELEGRAM_PROXY в runtime .env. СекретVPN не вGit. Startup бота `skip_updates=False`: перезапуск не очищает накопившиеся команды. Backup `/root/backups/judges/vpn-restore-20261114/`.
+
 - SSH переведён на2222 через `ssh.socket` override и `sshd_config.d/00-owner-key-port.conf`; порт22 не слушает. Root — только ключ владельца, парольный/keyboard-interactive SSH запрещён; существующие SFTP exceptions сохранены. Backup/rollback `/root/backups/ssh-port-20261114/`. Команда: `ssh -i "$env:USERPROFILE\.ssh\id_ed25519" -p 2222 root@31.128.41.221`.
 
 - После переезда актуальный сервер `31.128.41.221:2222`. Текущие списки удаления/«Кто ещё едет» ограничены активным сезоном; старая кнопка удаления не удаляет архив. Пользовательский API турниров по умолчанию текущий сезон, `future_only=false` не включает прошлые сезоны; архив только явно `season=all` или выбранный сезон. История/статистика сохранены.

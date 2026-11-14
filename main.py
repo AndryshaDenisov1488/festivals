@@ -478,4 +478,4 @@ dp.register_callback_query_handler(_debug_unhandled_cb, lambda c: True)
 
 if __name__ == "__main__":
     logger.info("Запуск бота...")
-    executor.start_polling(dp, skip_updates=True, on_startup=on_startup, on_shutdown=on_shutdown)
+    executor.start_polling(dp, skip_updates=False, on_startup=on_startup, on_shutdown=on_shutdown)

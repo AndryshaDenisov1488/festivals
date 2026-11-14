@@ -771,6 +771,23 @@ e992816 фикс
 
 # ЧАСТЬ XI. ОПЕРАЦИИ
 
+## Telegram после сетевого сбоя 2026-11-14
+
+На новом сервере прямые TCP/HTTPS исходящие соединения перестали проходить,
+восстановлена прежняя изолированная схема cursorvpn/tinyproxy10.200.0.2:8888
+и deploy/judges-vpn-health.timer. Корневой маршрут/SSH/SFTP не изменяются.
+Namespace DNS `/etc/netns/cursorvpn/resolv.conf` содержит1.1.1.1,8.8.8.8;
+системный127.0.0.53 внутри namespace недоступен. Приватный VPN config только
+`/root/cursor.conf`, TELEGRAM_PROXY в runtime .env. Backup до изменений:
+`/root/backups/judges/vpn-restore-20261114/`.
+На прежнем5.129.221.244 тот же VPN-профиль отключён вместе с его health timer:
+одинаковый профиль не должен работать одновременно на двух хостах.
+AppArmor tinyproxy сохранён: локальное дополнение `/etc/apparmor.d/local/tinyproxy`
+разрешает только чтение /etc/tinyproxy/cursorvpn.conf и rw его cursorvpn.log.
+main executor теперь skip_updates=False: накопленные Telegram updates сохраняются
+при рестарте. Проверять pending queue до/после, не вызывать getUpdates параллельно
+боевому polling. Схема БД не меняется.
+
 ## Переезд и фильтры сезона 2026-11-14
 
 Production теперь `root@31.128.41.221:2222`, `/opt/judges_bot_v2`, runtime user judges,
