@@ -1,6 +1,9 @@
 """Unified payment amount rules for the bot and the website."""
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
+from math import isfinite, ulp
+
 from config import SPECIAL_JUDGE_IDS
 from utils.text_utils import is_affirmative_answer
 
@@ -12,7 +15,28 @@ def is_special_judge(user_id: int) -> bool:
     return int(user_id) in SPECIAL_JUDGE_IDS
 
 
+def parse_payment_amount(value) -> float:
+    """Validate kopecks before converting to the existing Float storage type."""
+    try:
+        amount = Decimal(str(value))
+    except InvalidOperation as exc:
+        raise ValueError("Введите сумму с точностью до копеек.") from exc
+    if not amount.is_finite():
+        raise ValueError("Введите конечную сумму.")
+    _, digits, exponent = amount.as_tuple()
+    if exponent < -2 and any(digits[exponent + 2:]):
+        raise ValueError("Введите сумму с точностью до копеек.")
+    stored = float(amount)
+    if not isfinite(stored) or ulp(stored) > 0.01 or Decimal(str(stored)) != amount:
+        raise ValueError("Сумму нельзя сохранить с точностью до копеек.")
+    return stored
+
+
 def check_payment_amount(user_id: int, amount: float, confirm_non_standard: bool = False) -> str:
+    try:
+        amount = parse_payment_amount(amount)
+    except ValueError:
+        return "invalid"
     if amount <= 0:
         return "positive"
     if is_special_judge(user_id):
@@ -56,12 +80,11 @@ def parse_amount_message(text, pending_amount):
     if text is None or not str(text).strip():
         return None, False, "Отправьте сумму текстом."
     raw = str(text).strip()
-    if pending_amount is not None and is_affirmative_answer(raw):
-        return float(pending_amount), True, None
+    confirmed = pending_amount is not None and is_affirmative_answer(raw)
     try:
-        amount = float(raw.replace(",", ".").replace(" ", ""))
+        amount = parse_payment_amount(pending_amount if confirmed else raw.replace(",", ".").replace(" ", ""))
     except ValueError:
         if pending_amount is not None:
             return None, False, "Напишите «да» для подтверждения или введите новую сумму (например: 5000)."
         return None, False, "Введите число, например 5000 или 5000.50."
-    return amount, False, None
+    return amount, confirmed, None

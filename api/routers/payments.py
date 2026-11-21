@@ -5,6 +5,7 @@ from pydantic import BaseModel
 
 from database import SessionLocal
 from models import User, JudgePayment, Tournament
+from api.schemas.payments import PaymentAmount
 from api.dependencies import get_current_user
 from api.utils import format_date, format_datetime, filter_by_search
 from services.payment_system import PaymentSystem
@@ -113,13 +114,13 @@ def earnings_summary(
 
 class ConfirmPaymentIn(BaseModel):
     payment_id: int
-    amount: float
+    amount: PaymentAmount
     confirm_non_standard: bool = False
 
 
 class CorrectEarningsIn(BaseModel):
     payment_id: int
-    amount: float
+    amount: PaymentAmount
     confirm_non_standard: bool = False
 
 

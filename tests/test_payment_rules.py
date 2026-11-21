@@ -37,3 +37,23 @@ def test_parse_yes_confirms_pending():
     assert err is None
     assert confirmed is True
     assert amount == 4000
+
+def test_invalid_amounts_never_reach_confirmation():
+    for value in ("NaN", "Infinity", "-Infinity", "3500.001", "1e999", "9999999999999999.99"):
+        assert parse_amount_message(value, None)[2]
+        assert parse_amount_message("да", value)[2]
+        for user in (1, 946719504):
+            assert check_payment_amount(user, value, confirm_non_standard=True) == "invalid"
+
+
+def test_web_amount_type_and_bot_preserve_kopecks():
+    from pydantic import TypeAdapter, ValidationError
+    from api.schemas.payments import PaymentAmount
+    import pytest
+
+    adapter = TypeAdapter(PaymentAmount)
+    assert adapter.validate_python("5000.2500") == 5000.25
+    assert parse_amount_message("5 000,25", None) == (5000.25, False, None)
+    for value in (float("nan"), float("inf"), "3500.001", True):
+        with pytest.raises(ValidationError):
+            adapter.validate_python(value)

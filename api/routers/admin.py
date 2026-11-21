@@ -10,6 +10,7 @@ from sqlalchemy import func, and_
 from database import SessionLocal
 from models import User, Tournament, Registration, RegistrationStatus, JudgePayment, RegistrationCancellation
 from config import ADMIN_IDS, MAX_JUDGES_PER_TOURNAMENT, BOT_TOKEN, TELEGRAM_PROXY
+from api.schemas.payments import PaymentAmount
 from api.dependencies import get_current_admin
 from api.utils import format_date, filter_by_search
 from utils.date_utils import get_today
@@ -806,7 +807,7 @@ class EarningsRequestIn(BaseModel):
 
 
 class AdminPaymentAmountIn(BaseModel):
-    amount: float
+    amount: PaymentAmount
 
 
 @router.patch("/earnings/payment/{payment_id}")
