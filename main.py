@@ -71,14 +71,11 @@ from handlers.admin_handlers import (
 from handlers.dashboard_handlers import (
     show_admin_dashboard, show_detailed_stats,
 )
-from handlers.budget_handlers import (
-    handle_budget_reminder, process_budget_amount, show_budget_info, show_admin_profit_dashboard,
-)
 
 from states import (
     RegisterReferee, AddTournament, EditTournament, EditProfile,
     MyRegistrations, CheckRegistrations, SendAllMessages, DeleteTournament,
-    PaymentAmount, BudgetInput, ManualPaymentInput, CorrectEarnings, LinkEmail,
+    PaymentAmount, ManualPaymentInput, CorrectEarnings, LinkEmail,
 )
 
 # ========== Логирование ==========
@@ -201,23 +198,6 @@ async def payment_reminder_job():
         if error_monitor:
             await error_monitor.log_critical_error(e, "payment_reminder_job")
 
-async def budget_reminder_job():
-    """
-    Каждые 12 часов проверяем, нужно ли отправить напоминания о бюджете (за 12 часов до турнира).
-    """
-    try:
-        from services.budget_service import get_budget_service
-        budget_service = get_budget_service(bot)
-        reminders_sent = await budget_service.send_budget_reminders()
-        if reminders_sent > 0:
-            logger.info(f"[budget_reminder_job] Sent {reminders_sent} budget reminders")
-    except Exception as e:
-        logger.exception("[budget_reminder_job] Unexpected error")
-        # Отправляем критическую ошибку в канал мониторинга
-        error_monitor = get_error_monitor()
-        if error_monitor:
-            await error_monitor.log_critical_error(e, "budget_reminder_job")
-
 async def on_startup(_):
     # Инициализация мониторинга ошибок и логирования действий
     init_error_monitor(bot)
@@ -240,12 +220,6 @@ async def on_startup(_):
     # интервалы соблюдаются внутри сервиса.
     scheduler.add_job(payment_reminder_job, trigger="cron", minute=7,
                       id="payment_reminder_job", replace_existing=True)
-    
-    # запуск джобы для напоминаний о бюджете каждые 12 часов (12:00 и 00:00 Мск)
-    scheduler.add_job(budget_reminder_job, trigger="cron", hour=12, minute=0,
-                      id="budget_reminder_job_12", replace_existing=True)
-    scheduler.add_job(budget_reminder_job, trigger="cron", hour=0, minute=0,
-                      id="budget_reminder_job_00", replace_existing=True)
     
     scheduler.start()
     logger.info("Scheduler started")
@@ -445,11 +419,6 @@ dp.register_message_handler(process_manual_payment_amount, state=ManualPaymentIn
 dp.register_callback_query_handler(show_admin_dashboard, Text(equals="admin_dashboard"), state="*")
 dp.register_callback_query_handler(show_detailed_stats, Text(equals="admin_detailed_stats"), state="*")
 
-# Бюджетирование турниров
-dp.register_callback_query_handler(handle_budget_reminder, lambda c: c.data and (c.data.startswith("set_budget_") or c.data.startswith("remind_later_") or c.data.startswith("skip_budget_")), state="*")
-dp.register_message_handler(process_budget_amount, state=BudgetInput.waiting_for_amount)
-dp.register_callback_query_handler(show_budget_info, Text(equals="admin_budget_info"), state="*")
-dp.register_callback_query_handler(show_admin_profit_dashboard, Text(equals="admin_profit_dashboard"), state="*")
 
 # Обработчик для выхода из состояния PaymentAmount при нажатии других кнопок
 async def _handle_callback_in_payment_state(cb: types.CallbackQuery, state: FSMContext):

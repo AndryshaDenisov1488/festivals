@@ -53,10 +53,6 @@ class PaymentAmount(StatesGroup):
 class CorrectEarnings(StatesGroup):
     waiting_for_amount = State()
 
-# Состояния для системы бюджетирования
-class BudgetInput(StatesGroup):
-    waiting_for_amount = State()
-
 # Состояния для ручного ввода заработка админом
 class ManualPaymentInput(StatesGroup):
     waiting_for_tournament_selection = State()

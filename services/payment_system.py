@@ -519,11 +519,6 @@ class PaymentSystem:
                         parse_mode='HTML'
                     )
                 
-                # Обновляем бюджет турнира
-                from services.budget_service import get_budget_service
-                budget_service = get_budget_service(self.bot)
-                await budget_service.update_judges_payment(payment.tournament_id)
-                
                 # Логируем действие (только если есть bot — action_logger может использовать его)
                 if self.action_logger and self.bot:
                     await self.action_logger.log_action(
@@ -604,7 +599,7 @@ class PaymentSystem:
         return 0
     
     async def correct_paid_amount(self, payment_id: int, amount: float, expected_user_id: Optional[int] = None) -> bool:
-        """Change an already paid amount and refresh the tournament budget."""
+        """Correct the judge's recorded paid amount."""
         session = SessionLocal()
         try:
             payment = session.query(JudgePayment).filter(JudgePayment.payment_id == payment_id).first()
@@ -613,7 +608,6 @@ class PaymentSystem:
             if expected_user_id is not None and payment.user_id != expected_user_id:
                 return False
             payment.amount = amount
-            tournament_id = payment.tournament_id
             session.commit()
         except Exception as e:
             logger.error("correct_paid_amount failed: %s", e)
@@ -622,8 +616,6 @@ class PaymentSystem:
         finally:
             session.close()
 
-        from services.budget_service import get_budget_service
-        await get_budget_service(self.bot).update_judges_payment(tournament_id)
         if self.action_logger:
             await self.action_logger.log_action(
                 ActionType.USER_CORRECT_PAYMENT,

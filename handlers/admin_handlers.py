@@ -842,7 +842,7 @@ async def process_delete_confirm(cb: types.CallbackQuery, state: FSMContext):
             tournament_id = t.tournament_id
             
             # Удаляем связанные данные в правильном порядке
-            from models import Registration, JudgePayment, TournamentBudget
+            from models import Registration, JudgePayment
             
             try:
                 # 1. Удаляем записи об оплате
@@ -855,16 +855,11 @@ async def process_delete_confirm(cb: types.CallbackQuery, state: FSMContext):
                     Registration.tournament_id == tournament_id
                 ).delete(synchronize_session=False)
                 
-                # 3. Удаляем бюджет турнира
-                budgets_deleted = session.query(TournamentBudget).filter(
-                    TournamentBudget.tournament_id == tournament_id
-                ).delete(synchronize_session=False)
-                
-                # 4. Удаляем сам турнир
+                # 3. Удаляем сам турнир
                 session.delete(t)
                 session.commit()
                 
-                logger.info(f"Удален турнир {tournament_id}: платежей={payments_deleted}, регистраций={registrations_deleted}, бюджетов={budgets_deleted}")
+                logger.info(f"Удален турнир {tournament_id}: платежей={payments_deleted}, регистраций={registrations_deleted}")
 
                 recipients = [
                     (u.user_id, u.email)

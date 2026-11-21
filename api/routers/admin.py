@@ -836,9 +836,6 @@ async def admin_set_payment_amount(
             raise HTTPException(status_code=400, detail="Регистрация не утверждена или отменена")
         payment.amount = payload.amount
         db.commit()
-        from services.budget_service import get_budget_service
-        budget_service = get_budget_service(None)
-        await budget_service.update_judges_payment(payment.tournament_id)
         return {"ok": True, "amount": payment.amount}
     finally:
         db.close()

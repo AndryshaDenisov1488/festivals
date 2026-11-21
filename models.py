@@ -127,29 +127,3 @@ class JudgePayment(Base):
         # Ограничения для валидации данных
         CheckConstraint('amount IS NULL OR amount >= 0', name='check_amount_positive'),
     )
-
-
-class TournamentBudget(Base):
-    """Таблица для бюджетирования турниров"""
-    __tablename__ = 'tournament_budgets'
-
-    budget_id = Column(Integer, primary_key=True, index=True)
-    tournament_id = Column(Integer, ForeignKey('tournaments.tournament_id', ondelete='CASCADE'), nullable=False, unique=True)
-    total_budget = Column(Float, nullable=False)  # Общий бюджет турнира
-    judges_payment = Column(Float, nullable=True)  # Выплачено судьям
-    admin_profit = Column(Float, nullable=True)  # Прибыль админа (остаток)
-    budget_set_date = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)  # Дата установки бюджета
-    reminder_sent = Column(Boolean, default=False, nullable=False)  # Отправлено ли напоминание
-    reminder_date = Column(DateTime, nullable=True)  # Дата отправки напоминания
-
-    tournament = relationship("Tournament")
-
-    # Индексы для улучшения производительности
-    __table_args__ = (
-        Index('idx_tournament_budget', 'tournament_id'),
-        Index('idx_budget_reminder', 'reminder_sent'),
-        # Ограничения для валидации данных
-        CheckConstraint('total_budget > 0', name='check_total_budget_positive'),
-        CheckConstraint('judges_payment IS NULL OR judges_payment >= 0', name='check_judges_payment_positive'),
-        CheckConstraint('admin_profit IS NULL OR admin_profit >= 0', name='check_admin_profit_positive'),
-    )

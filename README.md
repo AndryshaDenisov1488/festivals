@@ -1,7 +1,9 @@
 # Judges Bot v2
 
+С 2026-11-21 общий бюджет фестиваля и прибыль администратора удалены. Выплаты судьям, анкеты и напоминания сохранены. Миграция `0006_remove_tournament_budgets` удаляет только бюджетную таблицу после проверенного бэкапа; downgrade запрещён. Восстановление — вручную в замороженном окне до возобновления записи, после открытия записи нельзя перетирать новые данные полным restore.
+
 <p align="center">
-  <strong>Экосистема для судей: Telegram-бот, FastAPI, Next.js веб-портал, заявки, выплаты, бюджеты</strong>
+  <strong>Экосистема для судей: Telegram-бот, FastAPI, Next.js веб-портал, заявки, выплаты</strong>
 </p>
 
 <p align="center">
@@ -34,7 +36,7 @@
 
 ## О проекте
 
-**Judges Bot v2** — Экосистема для судей: Telegram-бот, FastAPI, Next.js веб-портал, заявки, выплаты, бюджеты.
+**Judges Bot v2** — Экосистема для судей: Telegram-бот, FastAPI, Next.js веб-портал, заявки, выплаты.
 
 Система является частью экосистемы **ФФКМ** и развёрнута на production-сервере:
 
@@ -144,7 +146,7 @@ add yourself to the wiki.
 
 ## 1.1 Описание продукта
 
-**Judges Bot v2** — Экосистема для судей: Telegram-бот, FastAPI, Next.js веб-портал, заявки, выплаты, бюджеты.
+**Judges Bot v2** — Экосистема для судей: Telegram-бот, FastAPI, Next.js веб-портал, заявки, выплаты.
 
 Система является частью экосистемы **ФФКМ** и развёрнута на production-сервере:
 
@@ -344,9 +346,6 @@ POST /verify-code  ← `api/routers/auth.py`
 POST /login  ← `api/routers/auth.py`
 POST /set-password  ← `api/routers/auth.py`
 POST /change-password  ← `api/routers/auth.py`
-GET /summary  ← `api/routers/budgets.py`
-GET /{tournament_id}  ← `api/routers/budgets.py`
-POST /{tournament_id}  ← `api/routers/budgets.py`
 GET /month  ← `api/routers/exports.py`
 GET /year  ← `api/routers/exports.py`
 GET /earnings/my/payments  ← `api/routers/payments.py`
@@ -430,7 +429,7 @@ curl -s http://127.0.0.1:<port>/health
 # ТЗ: размещение на сервере — Judges Bot v2
 
 ## Назначение
-Система для работы судей фигурного катания: Telegram-бот на **aiogram**, публичное **веб-приложение (Next.js)** и **REST API (FastAPI)** для сайта и интеграций. Обработка заявок/турниров, уведомления, оплата/бюджет (см. код в `handlers/`, `api/`, БД SQLite).
+Система для работы судей фигурного катания: Telegram-бот на **aiogram**, публичное **веб-приложение (Next.js)** и **REST API (FastAPI)** для сайта и интеграций. Обработка заявок/турниров, уведомления, выплаты судьям (см. код в `handlers/`, `api/`, БД SQLite).
 
 ## Путь на сервере
 `/root/judges_bot_v2`
@@ -714,35 +713,6 @@ POST /verify-code
 POST /login
 POST /set-password
 POST /change-password
-```
-
-
-### Файл: `api/routers/budgets.py`
-
-| Свойство | Значение |
-|----------|----------|
-| Строк | 81 |
-| Размер | 2,316 байт |
-| Маршруты | 3 |
-| Классы | 1 |
-| Функции | 4 |
-
-**Классы:**
-
-- `BudgetSetIn` (строка 64)
-
-**Функции верхнего уровня:**
-
-- `list_budgets(month, future_only, admin)` L18
-- `budget_summary(admin)` L44
-- `get_budget(tournament_id, admin)` L53
-- `set_budget(tournament_id, payload, admin)` L69
-
-**Маршруты:**
-```
-GET /summary
-GET /{tournament_id}
-POST /{tournament_id}
 ```
 
 
@@ -1107,21 +1077,6 @@ PATCH /me
 - `process_sendall_message(message, state)` L879
 - `admin_review_registrations(callback_query)` L912
 
-### Файл: `handlers/budget_handlers.py`
-
-| Свойство | Значение |
-|----------|----------|
-| Строк | 286 |
-| Размер | 14,532 байт |
-| Функции | 4 |
-
-**Функции верхнего уровня:**
-
-- `handle_budget_reminder(callback_query, state)` L17
-- `process_budget_amount(message, state)` L109
-- `show_budget_info(callback_query)` L163
-- `show_admin_profit_dashboard(callback_query)` L233
-
 ### Файл: `handlers/common_handlers.py`
 
 | Свойство | Значение |
@@ -1217,8 +1172,6 @@ PATCH /me
 - `admin_earnings_menu_keyboard()` L102
 - `month_selection_earnings_keyboard(months)` L115
 - `year_selection_earnings_keyboard(years)` L125
-- `budget_reminder_keyboard(tournament_id)` L135
-- `group_budget_reminder_keyboard(tournaments)` L147
 
 ### Файл: `main.py`
 
@@ -1232,19 +1185,11 @@ PATCH /me
 
 - `reminder_job()` L105
 - `payment_reminder_job()` L151
-- `budget_reminder_job()` L175
 - `on_startup(_)` L192
 - `on_shutdown(_)` L224
 - `_go_admin_menu(cb, state)` L328
 - `_handle_callback_in_payment_state(cb, state)` L427
 - `_debug_unhandled_cb(cb, state)` L440
-
-### Файл: `manual_budget_test.py`
-
-| Свойство | Значение |
-|----------|----------|
-| Строк | 321 |
-| Размер | 13,144 байт |
 
 ### Файл: `manual_payment_input.py`
 
@@ -1272,7 +1217,6 @@ PATCH /me
 
 **Функции верхнего уровня:**
 
-- `manual_budget_reminders()` L17
 - `manual_payment_reminders()` L59
 - `main()` L101
 
@@ -1323,27 +1267,6 @@ PATCH /me
 - `RegistrationCancellation` (строка 79)
 - `JudgePayment` (строка 99)
   - Docstring: Таблица для отслеживания оплаты судей
-- `TournamentBudget` (строка 132)
-  - Docstring: Таблица для бюджетирования турниров
-
-### Файл: `quick_budget_test.py`
-
-| Свойство | Значение |
-|----------|----------|
-| Строк | 158 |
-| Размер | 6,482 байт |
-| Классы | 1 |
-| Функции | 1 |
-
-**Классы:**
-
-- `QuickTestBot` (строка 13)
-  - Docstring: Быстрый тестовый бот
-  - `send_message(self, chat_id, text, reply_markup, parse_mode)` L16
-
-**Функции верхнего уровня:**
-
-- `main()` L29
 
 ### Файл: `repair_database.py`
 
@@ -1436,18 +1359,6 @@ PATCH /me
 - `parse_cancellations()` L22
 - `main()` L55
 
-### Файл: `send_budget_reminders_manual.py`
-
-| Свойство | Значение |
-|----------|----------|
-| Строк | 59 |
-| Размер | 2,492 байт |
-| Функции | 1 |
-
-**Функции верхнего уровня:**
-
-- `send_budget_reminders_manual()` L16
-
 ### Файл: `send_old_payment_reminders.py`
 
 | Свойство | Значение |
@@ -1516,36 +1427,6 @@ PATCH /me
 
 - `main()` L1248
 
-### Файл: `services/budget_service.py`
-
-| Свойство | Значение |
-|----------|----------|
-| Строк | 340 |
-| Размер | 15,340 байт |
-| Классы | 1 |
-| Функции | 1 |
-
-**Классы:**
-
-- `BudgetService` (строка 18)
-  - Docstring: Сервис для управления бюджетом турниров
-  - `__init__(self, bot)` L21
-  - `__del__(self)` L25
-  - `send_budget_reminders(self)` L29
-  - `_send_budget_reminder(self, tournament)` L79
-  - `_send_group_budget_reminder(self, tournaments)` L102
-  - `set_tournament_budget(self, tournament_id, total_budget)` L130
-  - `_recalculate_admin_profit(self, tournament_id)` L170
-  - `get_tournament_budget(self, tournament_id)` L199
-  - `get_all_budgets(self)` L222
-  - `get_admin_profit_summary(self)` L268
-  - `update_judges_payment(self, tournament_id)` L319
-  - `_get_current_season_start(self)` L323
-
-**Функции верхнего уровня:**
-
-- `get_budget_service(bot)` L334
-
 ### Файл: `services/dashboard_service.py`
 
 | Свойство | Значение |
@@ -1573,7 +1454,6 @@ PATCH /me
   - `_get_alerts(self)` L361
   - `_get_current_season_start(self)` L408
   - `_get_current_season_end(self)` L416
-  - `_get_budget_stats(self)` L424
   - `_get_refusals_stats(self)` L465
 
 **Функции верхнего уровня:**

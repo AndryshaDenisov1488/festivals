@@ -8,7 +8,7 @@ from aiogram.dispatcher import FSMContext
 from states import (
     RegisterReferee, AddTournament, EditTournament, EditProfile, 
     MyRegistrations, CheckRegistrations, SendAllMessages, DeleteTournament,
-    PaymentAmount, BudgetInput
+    PaymentAmount
 )
 
 logger = logging.getLogger(__name__)
@@ -28,7 +28,6 @@ class FSMGuard:
             "SendAllMessages": 10,  # 10 минут на отправку сообщения
             "DeleteTournament": 5,  # 5 минут на удаление турнира
             "PaymentAmount": 5,     # 5 минут на ввод суммы оплаты
-            "BudgetInput": 5,       # 5 минут на ввод бюджета
             "CorrectEarnings": 5,   # 5 минут на исправление заработка
         }
         
@@ -109,7 +108,6 @@ class FSMGuard:
             "SendAllMessages": "⏰ <b>Время отправки сообщения истекло</b>\n\nОтправка сообщения была автоматически отменена. Используйте /admin для возврата в админ-меню.",
             "DeleteTournament": "⏰ <b>Время удаления турнира истекло</b>\n\nУдаление турнира было автоматически отменено. Используйте /admin для возврата в админ-меню.",
             "PaymentAmount": "⏰ <b>Время ввода суммы оплаты истекло</b>\n\nВвод суммы был автоматически отменен. Вы можете вернуться к этому позже через меню заработка.",
-            "BudgetInput": "⏰ <b>Время ввода бюджета истекло</b>\n\nВвод бюджета был автоматически отменен. Используйте /admin для возврата в админ-меню.",
             "CorrectEarnings": "⏰ <b>Время исправления заработка истекло</b>\n\nИсправление заработка было автоматически отменено. Вы можете вернуться к этому позже через меню заработка.",
         }
         return messages.get(state_name, "⏰ <b>Время выполнения операции истекло</b>\n\nОперация была автоматически отменена из-за неактивности.")

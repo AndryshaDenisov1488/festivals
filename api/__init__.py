@@ -3,7 +3,7 @@ import os
 
 from fastapi import FastAPI
 
-from .routers import auth, users, tournaments, registrations, payments, budgets, admin, exports
+from .routers import auth, users, tournaments, registrations, payments, admin, exports
 from .email_service import SMTP_HOST, SMTP_FROM
 from config import BOT_TOKEN, CHANNEL_ID
 
@@ -19,7 +19,6 @@ def create_app() -> FastAPI:
     app.include_router(tournaments.router, prefix="/api/v1/tournaments", tags=["tournaments"])
     app.include_router(registrations.router, prefix="/api/v1/registrations", tags=["registrations"])
     app.include_router(payments.router, prefix="/api/v1", tags=["payments"])
-    app.include_router(budgets.router, prefix="/api/v1/admin/budgets", tags=["budgets"])
     app.include_router(admin.router, prefix="/api/v1/admin", tags=["admin"])
     app.include_router(exports.router, prefix="/api/v1/admin/exports", tags=["exports"])
 

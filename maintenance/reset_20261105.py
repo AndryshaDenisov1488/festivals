@@ -16,7 +16,6 @@ KEYS = {
     "registrations": "registration_id",
     "registration_cancellations": "cancellation_id",
     "judge_payments": "payment_id",
-    "tournament_budgets": "budget_id",
 }
 TABLES = {*KEYS, "users", "alembic_version"}
 MONTHS = {11: "Ноябрь", 12: "Декабрь"}

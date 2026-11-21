@@ -35,8 +35,6 @@ def admin_menu_keyboard():
         InlineKeyboardButton("🔍 Проверка записей", callback_data='admin_check_registrations'),
         InlineKeyboardButton("💰 Заработок судей", callback_data='admin_judge_earnings'),
         InlineKeyboardButton("✏️ Ручной ввод заработка", callback_data='admin_manual_payment'),
-        InlineKeyboardButton("💼 Бюджеты турниров", callback_data='admin_budget_info'),
-        InlineKeyboardButton("📈 Моя прибыль", callback_data='admin_profit_dashboard'),
         InlineKeyboardButton("📊 Экспорт в Excel", callback_data='admin_export_data'),
         InlineKeyboardButton("📢 Рассылка", callback_data='admin_sendall'),
         InlineKeyboardButton("🔙 Назад в админ-меню", callback_data='back_to_admin_main')
@@ -109,41 +107,4 @@ def year_selection_earnings_keyboard(years: list):
     for year in years:
         keyboard.insert(InlineKeyboardButton(str(year), callback_data=f'earnings_year_{year}'))
     keyboard.add(InlineKeyboardButton("🔙 Назад", callback_data='admin_judge_earnings'))
-    return keyboard
-
-def budget_reminder_keyboard(tournament_id: int):
-    """
-    Клавиатура для напоминания о бюджете турнира
-    """
-    keyboard = InlineKeyboardMarkup(row_width=1)
-    keyboard.add(
-        InlineKeyboardButton("💰 Установить бюджет", callback_data=f'set_budget_{tournament_id}'),
-        InlineKeyboardButton("⏰ Напомнить позже", callback_data=f'remind_later_{tournament_id}'),
-        InlineKeyboardButton("❌ Пропустить", callback_data=f'skip_budget_{tournament_id}')
-    )
-    return keyboard
-
-def group_budget_reminder_keyboard(tournaments):
-    """
-    Клавиатура для выбора турнира из группы
-    """
-    keyboard = InlineKeyboardMarkup(row_width=1)
-    
-    # Добавляем кнопки для каждого турнира (по дате внутри дня)
-    for i, tournament in enumerate(sorted(tournaments, key=lambda t: t.date), 1):
-        # Ограничиваем длину названия турнира
-        tournament_name = tournament.name[:30] + "..." if len(tournament.name) > 30 else tournament.name
-        keyboard.add(
-            InlineKeyboardButton(
-                f"🏆 {i}. {tournament_name}", 
-                callback_data=f'set_budget_{tournament.tournament_id}'
-            )
-        )
-    
-    # Добавляем общие действия
-    keyboard.add(
-        InlineKeyboardButton("⏰ Напомнить позже", callback_data=f'remind_later_group_{tournaments[0].date.strftime("%Y-%m-%d")}'),
-        InlineKeyboardButton("❌ Пропустить все", callback_data=f'skip_budget_group_{tournaments[0].date.strftime("%Y-%m-%d")}')
-    )
-    
     return keyboard

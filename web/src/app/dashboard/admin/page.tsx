@@ -2,19 +2,9 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { api } from '@/lib/api'
-import { Send, DollarSign, FileSpreadsheet, ClipboardList, Check, X, Users, Trophy, PlusCircle, Pencil, Trash2, ChevronDown, ChevronRight, Wallet, Mail } from 'lucide-react'
+import { Send, FileSpreadsheet, ClipboardList, Check, X, Users, Trophy, PlusCircle, Pencil, Trash2, ChevronDown, ChevronRight, Wallet, Mail } from 'lucide-react'
 import MonthFilter, { type MonthFilterValue } from '@/components/MonthFilter'
 import SeasonFilter from '@/components/SeasonFilter'
-
-type Budget = {
-  tournament_id: number
-  tournament_name: string
-  tournament_date: string
-  total_budget: number
-  judges_payment: number
-  admin_profit: number
-  budget_set?: boolean
-}
 
 type AdminRegistration = {
   registration_id: number
@@ -98,16 +88,6 @@ export default function AdminPage() {
   const [broadcastLoading, setBroadcastLoading] = useState(false)
   const [broadcastResult, setBroadcastResult] = useState<{ total?: number; ok?: number; fail?: number } | null>(null)
 
-  const [budgets, setBudgets] = useState<Budget[]>([])
-  const [budgetSummary, setBudgetSummary] = useState<{
-    total_profit?: number
-    monthly_profit?: number
-    seasonal_profit?: number
-    tournaments_count?: number
-  } | null>(null)
-  const [editingBudget, setEditingBudget] = useState<{ id: number; value: string } | null>(null)
-  const [budgetsLoading, setBudgetsLoading] = useState(false)
-
   const [registrations, setRegistrations] = useState<AdminRegistration[]>([])
   const [regsLoading, setRegsLoading] = useState(false)
   const [refusalsStats, setRefusalsStats] = useState<RefusalsStatsResponse | null>(null)
@@ -115,7 +95,6 @@ export default function AdminPage() {
   const [regsMonthFilter, setRegsMonthFilter] = useState<MonthFilterValue>('future')
   const [regsSearch, setRegsSearch] = useState('')
   const [expandedTournamentIds, setExpandedTournamentIds] = useState<Set<number>>(new Set())
-  const [budgetsMonthFilter, setBudgetsMonthFilter] = useState<MonthFilterValue>('all')
 
   const [exportMonth, setExportMonth] = useState('')
   const [exportYear, setExportYear] = useState('')
@@ -177,7 +156,7 @@ export default function AdminPage() {
   const [showCreateTournament, setShowCreateTournament] = useState(false)
   const [createTournamentLoading, setCreateTournamentLoading] = useState(false)
   const [successToast, setSuccessToast] = useState<string | null>(null)
-  const [activeTab, setActiveTab] = useState<'registrations' | 'tournaments' | 'users' | 'budgets' | 'earnings' | 'broadcast' | 'export'>('registrations')
+  const [activeTab, setActiveTab] = useState<'registrations' | 'tournaments' | 'users' | 'earnings' | 'broadcast' | 'export'>('registrations')
   const [editingTournament, setEditingTournament] = useState<AdminTournament | null>(null)
   const [tournamentForm, setTournamentForm] = useState({ name: '', date: '', month: '' })
 
@@ -198,25 +177,6 @@ export default function AdminPage() {
   const getDefaultMonth = () => MONTH_NAMES[new Date().getMonth()]
 
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null
-
-  const loadBudgets = () => {
-    if (!token) return
-    setBudgetsLoading(true)
-    const params = new URLSearchParams()
-    if (budgetsMonthFilter === 'future') params.set('future_only', 'true')
-    else if (budgetsMonthFilter === 'all') params.set('future_only', 'false')
-    else params.set('month', budgetsMonthFilter)
-    Promise.all([
-      api<Budget[]>(`/api/v1/admin/budgets?${params}`, { token }),
-      api<{ total_profit?: number; monthly_profit?: number; seasonal_profit?: number; tournaments_count?: number }>('/api/v1/admin/budgets/summary', { token })
-    ])
-      .then(([b, s]) => {
-        setBudgets(b ?? [])
-        setBudgetSummary(s ?? null)
-      })
-      .catch(() => setBudgets([]))
-      .finally(() => setBudgetsLoading(false))
-  }
 
   const loadRegistrations = () => {
     if (!token) return
@@ -291,10 +251,6 @@ export default function AdminPage() {
   }
 
   useEffect(() => {
-    loadBudgets()
-  }, [token, budgetsMonthFilter])
-
-  useEffect(() => {
     loadSeasons()
   }, [token])
 
@@ -335,22 +291,6 @@ export default function AdminPage() {
       setBroadcastResult({ total: 0, ok: 0, fail: 0 })
     } finally {
       setBroadcastLoading(false)
-    }
-  }
-
-  const handleSetBudget = async (tournamentId: number, value: string) => {
-    const num = parseFloat(value.replace(',', '.'))
-    if (isNaN(num) || num <= 0 || !token) return
-    try {
-      await api(`/api/v1/admin/budgets/${tournamentId}`, {
-        method: 'POST',
-        body: JSON.stringify({ total_budget: num }),
-        token
-      })
-      setEditingBudget(null)
-      loadBudgets()
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Ошибка')
     }
   }
 
@@ -479,7 +419,6 @@ export default function AdminPage() {
       setShowCreateTournament(false)
       setTournamentForm({ name: '', date: '', month: getDefaultMonth() })
       loadTournaments()
-      loadBudgets()
       showSuccess(`Турнир «${name}» добавлен`)
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Ошибка')
@@ -498,7 +437,6 @@ export default function AdminPage() {
       })
       setEditingTournament(null)
       loadTournaments()
-      loadBudgets()
       showSuccess('Турнир обновлён')
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Ошибка')
@@ -511,7 +449,6 @@ export default function AdminPage() {
     try {
       await api(`/api/v1/admin/tournaments/${t.tournament_id}`, { method: 'DELETE', token })
       loadTournaments()
-      loadBudgets()
       showSuccess('Турнир удалён')
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Ошибка')
@@ -643,7 +580,6 @@ export default function AdminPage() {
           { id: 'registrations' as const, label: 'Заявки', icon: ClipboardList },
           { id: 'tournaments' as const, label: 'Турниры', icon: Trophy },
           { id: 'users' as const, label: 'Пользователи', icon: Users },
-          { id: 'budgets' as const, label: 'Бюджеты', icon: DollarSign },
           { id: 'earnings' as const, label: 'Заработок судей', icon: Wallet },
           { id: 'broadcast' as const, label: 'Рассылка', icon: Send },
           { id: 'export' as const, label: 'Экспорт', icon: FileSpreadsheet }
@@ -865,114 +801,6 @@ export default function AdminPage() {
               </tbody>
             </table>
             {users.length === 0 && <p className="py-4 text-center text-slate-500">Нет пользователей</p>}
-          </div>
-        )}
-      </section>
-      )}
-
-      {activeTab === 'budgets' && (
-      <section className="rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-          <h2 className="flex items-center gap-2 font-medium text-slate-800">
-            <DollarSign className="h-5 w-5" />
-            Бюджеты турниров
-          </h2>
-          <MonthFilter value={budgetsMonthFilter} onChange={setBudgetsMonthFilter} />
-        </div>
-        {budgetSummary && (
-          <div className="mb-4 flex flex-wrap gap-4 rounded-lg bg-slate-50 p-3">
-            <span>Общая прибыль: <strong>{budgetSummary.total_profit ?? 0} ₽</strong></span>
-            <span>За месяц: <strong>{budgetSummary.monthly_profit ?? 0} ₽</strong></span>
-            <span>За сезон: <strong>{budgetSummary.seasonal_profit ?? 0} ₽</strong></span>
-            <span>Турниров с прибылью: <strong>{budgetSummary.tournaments_count ?? 0}</strong></span>
-            {budgets.filter((b) => !b.budget_set).length > 0 && (
-              <span className="rounded bg-amber-100 px-2 py-0.5 text-amber-800">
-                Без бюджета: <strong>{budgets.filter((b) => !b.budget_set).length}</strong>
-              </span>
-            )}
-          </div>
-        )}
-        {budgetsLoading ? (
-          <div className="py-4 text-center text-slate-500">Загрузка...</div>
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-slate-200">
-                  <th className="px-2 py-2 text-left">Турнир</th>
-                  <th className="px-2 py-2 text-left">Дата</th>
-                  <th className="px-2 py-2 text-right">Бюджет</th>
-                  <th className="px-2 py-2 text-right">Судьи</th>
-                  <th className="px-2 py-2 text-right">Прибыль</th>
-                  <th className="px-2 py-2"></th>
-                </tr>
-              </thead>
-              <tbody>
-                {budgets.map((b) => (
-                  <tr
-                    key={b.tournament_id}
-                    className={`border-b border-slate-100 ${!b.budget_set ? 'bg-amber-50' : ''}`}
-                  >
-                    <td className="px-2 py-2">
-                      <span className="font-medium">{b.tournament_name}</span>
-                      {!b.budget_set && (
-                        <span className="ml-2 rounded bg-amber-200 px-1.5 py-0.5 text-xs text-amber-900">
-                          Бюджет не задан
-                        </span>
-                      )}
-                    </td>
-                    <td className="px-2 py-2 text-slate-600">
-                      {typeof b.tournament_date === 'string' ? b.tournament_date : String(b.tournament_date).slice(0, 10)}
-                    </td>
-                    <td className="px-2 py-2 text-right">
-                      {b.budget_set ? `${b.total_budget} ₽` : '—'}
-                    </td>
-                    <td className="px-2 py-2 text-right">
-                      {b.budget_set ? `${b.judges_payment} ₽` : '—'}
-                    </td>
-                    <td className="px-2 py-2 text-right">
-                      {b.budget_set ? `${b.admin_profit} ₽` : '—'}
-                    </td>
-                    <td className="px-2 py-2">
-                      {editingBudget?.id === b.tournament_id ? (
-                        <div className="flex gap-1">
-                          <input
-                            type="number"
-                            value={editingBudget.value}
-                            onChange={(e) => setEditingBudget({ ...editingBudget, value: e.target.value })}
-                            placeholder="Сумма"
-                            min={1}
-                            className="w-24 rounded border px-2 py-1"
-                          />
-                          <button
-                            onClick={() => handleSetBudget(b.tournament_id, editingBudget.value)}
-                            className="rounded bg-emerald-600 px-2 py-1 text-white text-xs"
-                          >
-                            OK
-                          </button>
-                          <button
-                            onClick={() => setEditingBudget(null)}
-                            className="rounded border px-2 py-1 text-xs"
-                          >
-                            Отмена
-                          </button>
-                        </div>
-                      ) : (
-                        <button
-                          onClick={() => setEditingBudget({ id: b.tournament_id, value: String(b.total_budget || '') })}
-                          className={`text-xs ${!b.budget_set ? 'font-medium text-amber-700 hover:text-amber-900' : 'text-slate-500 hover:text-slate-700'}`}
-                        >
-                          {!b.budget_set ? 'Задать бюджет' : 'Изменить'}
-                        </button>
-                      )}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-            {budgets.length === 0 && (
-              <p className="py-4 text-center text-slate-500">Нет бюджетов</p>
-            )}
           </div>
         )}
       </section>

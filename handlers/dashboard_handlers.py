@@ -99,16 +99,6 @@ def _format_dashboard_message(data: dict) -> str:
     message += f"   • Средний за турнир: {finances.get('avg_per_tournament', 0):,.0f} руб.\n"
     message += f"   • За месяц: {finances.get('monthly_payments', 0):,.0f} руб.\n\n"
     
-    # Бюджеты
-    budget = data.get('budget', {})
-    if budget.get('tournaments_with_budget', 0) > 0:
-        message += f"💼 <b>БЮДЖЕТЫ ТУРНИРОВ:</b>\n"
-        message += f"   • Общий бюджет: {budget.get('total_budgets', 0):,.0f} руб.\n"
-        message += f"   • Выплачено судьям: {budget.get('total_judges_payment', 0):,.0f} руб.\n"
-        message += f"   • Ваша прибыль: {budget.get('total_admin_profit', 0):,.0f} руб.\n"
-        message += f"   • Турниров с бюджетом: {budget.get('tournaments_with_budget', 0)}\n"
-        message += f"   • Средняя рентабельность: {budget.get('avg_profitability', 0)}%\n\n"
-    
     # Активность
     activity = data.get('activity', {})
     message += f"📈 <b>АКТИВНОСТЬ:</b>\n"

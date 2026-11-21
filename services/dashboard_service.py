@@ -44,7 +44,6 @@ class DashboardService:
                 'top_judges': await self._get_top_judges(),
                 'recent_activity': await self._get_recent_activity(),
                 'season_info': await self._get_season_info(),
-                'budget': await self._get_budget_stats(),
                 'refusals': await self._get_refusals_stats(),
                 'alerts': await self._get_alerts()
             }
@@ -416,47 +415,6 @@ class DashboardService:
         _, end = get_season_date_range(get_current_season_key())
         return end
     
-    async def _get_budget_stats(self) -> Dict[str, Any]:
-        """Статистика по бюджетам турниров"""
-        try:
-            from models import TournamentBudget
-            
-            # Общая статистика по бюджетам
-            total_budgets = self.session.query(func.sum(TournamentBudget.total_budget)).filter(
-                TournamentBudget.total_budget.isnot(None)
-            ).scalar() or 0
-            
-            total_judges_payment = self.session.query(func.sum(TournamentBudget.judges_payment)).filter(
-                TournamentBudget.judges_payment.isnot(None)
-            ).scalar() or 0
-            
-            total_admin_profit = self.session.query(func.sum(TournamentBudget.admin_profit)).filter(
-                TournamentBudget.admin_profit.isnot(None)
-            ).scalar() or 0
-            
-            # Количество турниров с бюджетом
-            tournaments_with_budget = self.session.query(TournamentBudget).count()
-            
-            # Средняя рентабельность
-            avg_profitability = (total_admin_profit / total_budgets * 100) if total_budgets > 0 else 0
-            
-            return {
-                'total_budgets': float(total_budgets),
-                'total_judges_payment': float(total_judges_payment),
-                'total_admin_profit': float(total_admin_profit),
-                'tournaments_with_budget': tournaments_with_budget,
-                'avg_profitability': round(avg_profitability, 1)
-            }
-        except Exception as e:
-            logger.error(f"Ошибка при получении статистики по бюджетам: {e}")
-            return {
-                'total_budgets': 0.0,
-                'total_judges_payment': 0.0,
-                'total_admin_profit': 0.0,
-                'tournaments_with_budget': 0,
-                'avg_profitability': 0.0
-            }
-
     async def _get_refusals_stats(self) -> Dict[str, Any]:
         """Статистика по отказам судей после одобрения заявки."""
         try:
