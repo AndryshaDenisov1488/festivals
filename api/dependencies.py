@@ -5,14 +5,13 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from jose import JWTError, jwt
 from pydantic import BaseModel
 
-import os
-
 from database import SessionLocal
 from models import User
 from config import ADMIN_IDS
+from jwt_config import load_jwt_secret
 
 
-JWT_SECRET = os.getenv("JWT_SECRET", "CHANGE_ME_SECRET")
+JWT_SECRET = load_jwt_secret()
 JWT_ALGORITHM = "HS256"
 
 

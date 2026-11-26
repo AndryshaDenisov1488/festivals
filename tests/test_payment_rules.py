@@ -3,6 +3,7 @@ os.environ.setdefault("BOT_TOKEN", "test-token")
 os.environ.setdefault("ADMIN_IDS", "1")
 os.environ.setdefault("CHANNEL_ID", "-1001")
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
+os.environ.setdefault("JWT_SECRET", "isolated-test-signing-secret-at-least-32-bytes")
 os.environ["SPECIAL_JUDGE_IDS"] = "946719504"
 
 import importlib

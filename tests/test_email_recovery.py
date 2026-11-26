@@ -11,6 +11,7 @@ def auth_db(monkeypatch, tmp_path):
     monkeypatch.setenv("BOT_TOKEN", "12345:unused-test-token")
     monkeypatch.setenv("ADMIN_IDS", "123")
     monkeypatch.setenv("CHANNEL_ID", "123")
+    monkeypatch.setenv("JWT_SECRET", "isolated-test-signing-secret-at-least-32-bytes")
     auth = importlib.import_module("api.routers.auth")
     from models import Base, User
     engine = create_engine("sqlite:///" + str(tmp_path / "auth.db"))
