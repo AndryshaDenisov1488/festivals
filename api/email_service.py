@@ -294,7 +294,7 @@ def send_tournament_changed_email(
 def send_tournament_deleted_email(email: str, tournament_name: str, tournament_month: str) -> None:
     """Уведомление об удалении турнира (дублирует Telegram)."""
     subject = f"Турнир удалён: {tournament_name} ({tournament_month})"
-    text = f"Турнир «{tournament_name}» ({tournament_month}) удалён админом."
+    text = f"Турнир «{tournament_name}» ({tournament_month}) удалён администратором из бота. Турнир отменён."
     content = f"""
       <div style="text-align:center;margin-bottom:24px;">
         <span style="display:inline-block;width:56px;height:56px;background:#fee2e2;border-radius:50%;line-height:56px;font-size:28px;">❗</span>
@@ -303,7 +303,7 @@ def send_tournament_deleted_email(email: str, tournament_name: str, tournament_m
         Турнир удалён
       </h2>
       <p style="margin:0 0 16px;font-size:16px;line-height:1.6;color:#334155;text-align:center;">
-        Турнир «{tournament_name}» ({tournament_month}) удалён админом.
+        Турнир «{tournament_name}» ({tournament_month}) удалён администратором из бота. Турнир отменён.
       </p>
     """
     html = _base_html("Турнир удалён", content, accent_color="#b91c1c")

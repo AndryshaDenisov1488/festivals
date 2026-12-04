@@ -5,7 +5,7 @@
 
 import logging
 import asyncio
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, time, timezone
 from typing import List, Optional
 from sqlalchemy.orm import Session
 from sqlalchemy import and_, func
@@ -19,10 +19,10 @@ from utils.action_logger import get_action_logger, ActionType
 
 logger = logging.getLogger(__name__)
 
-PAYMENT_REMINDER_FIRST_HOUR = 18
+PAYMENT_REMINDER_FIRST_HOUR = 20
 PAYMENT_REMINDER_INTERVAL_HOURS = 8
-PAYMENT_IGNORE_REMINDER_HOURS = 2
-PAYMENT_REMINDER_STOP_AFTER_DAYS = 2
+PAYMENT_QUIET_START_HOUR = 23
+PAYMENT_QUIET_END_HOUR = 8
 PAYMENT_REMINDER_ACTION_QUESTION = "question"
 PAYMENT_REMINDER_ACTION_IGNORED = "ignored"
 
@@ -38,7 +38,7 @@ class PaymentSystem:
         return pytz.timezone('Europe/Moscow')
 
     def _first_payment_reminder_at(self, tournament_date) -> datetime:
-        """Первое плановое напоминание: 18:00 МСК в день турнира."""
+        """Первое плановое напоминание: 20:00 МСК в день турнира."""
         msk_tz = self._msk_timezone()
         first_at = datetime.combine(
             tournament_date,
@@ -80,12 +80,8 @@ class PaymentSystem:
         if payment.is_paid:
             return False, "оплата уже подтверждена", PAYMENT_REMINDER_ACTION_QUESTION
 
-        days_since_tournament = (now_msk.date() - payment.tournament.date).days
-        if days_since_tournament >= PAYMENT_REMINDER_STOP_AFTER_DAYS:
-            return False, (
-                f"прошло {days_since_tournament} дней с турнира "
-                f"(стоп после {PAYMENT_REMINDER_STOP_AFTER_DAYS})"
-            ), PAYMENT_REMINDER_ACTION_QUESTION
+        if now_msk.hour >= PAYMENT_QUIET_START_HOUR or now_msk.hour < PAYMENT_QUIET_END_HOUR:
+            return False, "ночная пауза", PAYMENT_REMINDER_ACTION_QUESTION
 
         first_at = self._first_payment_reminder_at(payment.tournament.date)
         if now_msk < first_at:
@@ -97,11 +93,11 @@ class PaymentSystem:
         latest_prompt = self._latest_payment_prompt_at(payment)
         if latest_prompt and self._has_unanswered_payment_prompt(payment):
             hours_since_prompt = (now_msk - self._as_msk(latest_prompt)).total_seconds() / 3600
-            if hours_since_prompt >= PAYMENT_IGNORE_REMINDER_HOURS:
+            if hours_since_prompt >= PAYMENT_REMINDER_INTERVAL_HOURS:
                 return True, "судья не ответил на вопрос об оплате", PAYMENT_REMINDER_ACTION_IGNORED
             return False, (
                 f"с последнего вопроса без ответа прошло {hours_since_prompt:.1f} часов "
-                f"(нужно {PAYMENT_IGNORE_REMINDER_HOURS})"
+                f"(нужно {PAYMENT_REMINDER_INTERVAL_HOURS})"
             ), PAYMENT_REMINDER_ACTION_IGNORED
 
         last_check_at = payment.reminder_date
@@ -310,9 +306,9 @@ class PaymentSystem:
         """
         Отправляет вопросы судьям об оплате.
 
-        Обычная проверка начинается в 18:00 МСК в день турнира и дальше идет
+        Обычная проверка начинается в 20:00 МСК в день турнира и дальше идет
         каждые 8 часов до подтверждения оплаты. Если судья не нажал ни одну
-        кнопку после последнего вопроса, бот напоминает об этом каждые 2 часа.
+        кнопку после последнего вопроса, бот напоминает об этом каждые 8 часов.
         """
         # Сначала синхронизируем сегодняшние турниры: новые утвержденные судьи
         # должны получить запись об оплате до первого напоминания.
@@ -323,23 +319,16 @@ class PaymentSystem:
         
         try:
             msk_tz = self._msk_timezone()
-            now_msk = datetime.now(msk_tz)
-            today = now_msk.date()
-            window_start = today - timedelta(days=PAYMENT_REMINDER_STOP_AFTER_DAYS - 1)
-            
-            # Берем все прошедшие/сегодняшние неоплаченные турниры: вопрос
-            # продолжается до подтверждения оплаты с суммой, но не дольше
-            # двух календарных дней после турнира.
+            today = datetime.now(msk_tz).date()
             unpaid_payments = session.query(JudgePayment).join(Tournament).join(
                 User, User.user_id == JudgePayment.user_id
             ).filter(
                 and_(
-                    Tournament.date >= window_start,
                     Tournament.date <= today,
                     JudgePayment.is_paid == False,
                     User.is_blocked == False,
                 )
-            ).limit(500).all()
+            ).all()
             
             for payment in unpaid_payments:
                 # ВАЖНО: Проверяем, что регистрация все еще существует и имеет статус APPROVED
@@ -360,7 +349,7 @@ class PaymentSystem:
                     )
                     continue
                 try:
-                    should_send, reason, action = self._should_send_judge_payment_reminder(payment, now_msk)
+                    should_send, reason, action = self._should_send_judge_payment_reminder(payment, datetime.now(msk_tz))
                     if not should_send:
                         logger.info(
                             f"Пропущено напоминание для payment_id={payment.payment_id}: {reason}"

@@ -178,9 +178,7 @@ async def payment_reminder_job():
     """
     Проверяем, нужно ли отправить вопросы судьям об оплате.
 
-    Джоба запускается каждый час: обычные проверки отфильтровываются
-    внутри сервиса до 8-часового интервала, а проигнорированные вопросы
-    повторяются каждые 2 часа.
+    Планировщик проверяет сроки каждые пять минут с 08:00 до 23:00 МСК.
     """
     try:
         from services.payment_system import get_payment_system
@@ -216,9 +214,7 @@ async def on_startup(_):
     scheduler.add_job(reminder_job, trigger="cron", hour=15, minute=0,
                       id="reminder_job", replace_existing=True)
     
-    # запуск джобы для вопросов об оплате: каждый час; 8-часовой и 2-часовой
-    # интервалы соблюдаются внутри сервиса.
-    scheduler.add_job(payment_reminder_job, trigger="cron", minute=7,
+    scheduler.add_job(payment_reminder_job, trigger="cron", hour="8-22", minute="*/5",
                       id="payment_reminder_job", replace_existing=True)
     
     scheduler.start()

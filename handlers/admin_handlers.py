@@ -89,7 +89,7 @@ async def send_tournament_change_notification(bot, users, old_tournament, new_to
 
 async def notify_tournament_deleted(bot, title: str, month: str, recipients: list[tuple[int, str | None]]):
     """Фоновая рассылка об удалении турнира (Telegram + email). Не блокирует ответ админу."""
-    text = f"❗️ Турнир «{title}» ({month}) удалён админом."
+    text = f"❗️ Турнир «{title}» ({month}) удалён администратором из бота. Турнир отменён."
     user_ids = [uid for uid, _ in recipients]
     batch_size = 25
     for index in range(0, len(user_ids), batch_size):

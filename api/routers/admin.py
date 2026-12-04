@@ -915,7 +915,7 @@ async def _notify_tournament_deleted_background(
     recipients: list[tuple[int, Optional[str]]],
 ) -> None:
     """Фоновая рассылка после DELETE /tournaments — не держит HTTP-ответ."""
-    msg = f"❗️ Турнир «{title}» ({month}) удалён админом."
+    msg = f"❗️ Турнир «{title}» ({month}) удалён администратором из бота. Турнир отменён."
     if BOT_TOKEN:
         from aiogram import Bot
 

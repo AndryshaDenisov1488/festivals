@@ -12,7 +12,6 @@ os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 from services.payment_system import (  # noqa: E402
     PAYMENT_REMINDER_ACTION_IGNORED,
     PAYMENT_REMINDER_ACTION_QUESTION,
-    PAYMENT_REMINDER_STOP_AFTER_DAYS,
     PaymentSystem,
 )
 
@@ -44,33 +43,33 @@ class PaymentReminderDecisionTest(unittest.TestCase):
             last_ignore_reminder_date=last_ignore_reminder_date,
         )
 
-    def test_judge_reminder_waits_until_18_msk_on_tournament_day(self):
+    def test_judge_reminder_waits_until_20_msk_on_tournament_day(self):
         should_send, _, _ = self.payment_system._should_send_judge_payment_reminder(
             self.payment(),
-            self.msk(2026, 5, 6, 17, 59),
+            self.msk(2026, 5, 6, 19, 59),
         )
 
         self.assertFalse(should_send)
 
-    def test_judge_first_reminder_is_due_from_18_msk(self):
+    def test_judge_first_reminder_is_due_from_20_msk(self):
         should_send, _, action = self.payment_system._should_send_judge_payment_reminder(
             self.payment(),
-            self.msk(2026, 5, 6, 18),
+            self.msk(2026, 5, 6, 20),
         )
 
         self.assertTrue(should_send)
         self.assertEqual(PAYMENT_REMINDER_ACTION_QUESTION, action)
 
-    def test_judge_ignore_followup_is_due_after_two_hours_without_answer(self):
-        first_sent_at_utc = datetime(2026, 5, 6, 15, tzinfo=timezone.utc)
+    def test_judge_ignore_followup_is_due_after_eight_hours_without_answer(self):
+        first_sent_at_utc = datetime(2026, 5, 7, 5, tzinfo=timezone.utc)
 
         too_early, _, _ = self.payment_system._should_send_judge_payment_reminder(
             self.payment(reminder_sent=True, reminder_date=first_sent_at_utc),
-            self.msk(2026, 5, 6, 19, 59),
+            self.msk(2026, 5, 7, 15, 59),
         )
         should_send, _, action = self.payment_system._should_send_judge_payment_reminder(
             self.payment(reminder_sent=True, reminder_date=first_sent_at_utc),
-            self.msk(2026, 5, 6, 20, 0),
+            self.msk(2026, 5, 7, 16, 0),
         )
 
         self.assertFalse(too_early)
@@ -86,7 +85,7 @@ class PaymentReminderDecisionTest(unittest.TestCase):
                 reminder_date=unpaid_answer_at_utc,
                 last_payment_response_date=unpaid_answer_at_utc,
             ),
-            self.msk(2026, 5, 7, 2, 5),
+            self.msk(2026, 5, 7, 8, 0),
         )
 
         self.assertTrue(should_send)
@@ -109,21 +108,29 @@ class PaymentReminderDecisionTest(unittest.TestCase):
     def test_judge_reminders_stop_after_paid_confirmation(self):
         should_send, _, _ = self.payment_system._should_send_judge_payment_reminder(
             self.payment(is_paid=True),
-            self.msk(2026, 5, 8, 0),
+            self.msk(2026, 5, 8, 8),
         )
 
         self.assertFalse(should_send)
 
-    def test_judge_reminders_stop_two_calendar_days_after_tournament(self):
-        first_sent_at_utc = datetime(2026, 5, 6, 15, tzinfo=timezone.utc)
-
-        should_send, reason, _ = self.payment_system._should_send_judge_payment_reminder(
-            self.payment(reminder_sent=True, reminder_date=first_sent_at_utc),
-            self.msk(2026, 5, 8, 0),
+    def test_overdue_reminder_waits_until_morning_even_days_after_tournament(self):
+        payment = self.payment(
+            reminder_sent=True,
+            reminder_date=datetime(2026, 5, 6, 17, tzinfo=timezone.utc),
         )
 
-        self.assertFalse(should_send)
-        self.assertIn(f"стоп после {PAYMENT_REMINDER_STOP_AFTER_DAYS}", reason)
+        for hour, minute in [(23, 0), (7, 59)]:
+            with self.subTest(hour=hour, minute=minute):
+                should_send, _, _ = self.payment_system._should_send_judge_payment_reminder(
+                    payment, self.msk(2026, 5, 9, hour, minute),
+                )
+                self.assertFalse(should_send)
+
+        should_send, _, action = self.payment_system._should_send_judge_payment_reminder(
+            payment, self.msk(2026, 5, 9, 8),
+        )
+        self.assertTrue(should_send)
+        self.assertEqual(PAYMENT_REMINDER_ACTION_IGNORED, action)
 
 
 if __name__ == "__main__":
