@@ -139,9 +139,11 @@ export default function AdminPage() {
 
   const [resultToast, setResultToast] = useState<{
     type: 'approved' | 'rejected'
+    notified: boolean
     userName: string
     tournamentName: string
   } | null>(null)
+  const [savingDecision, setSavingDecision] = useState<number | null>(null)
 
   const [users, setUsers] = useState<AdminUser[]>([])
   const [usersSearch, setUsersSearch] = useState('')
@@ -321,34 +323,37 @@ export default function AdminPage() {
     })
   }
 
-  const handleApprove = async (r: AdminRegistration) => {
-    if (!token) return
+  useEffect(() => {
+    if (!resultToast) return
+    const timer = setTimeout(() => setResultToast(null), resultToast.notified ? 4000 : 8000)
+    return () => clearTimeout(timer)
+  }, [resultToast])
+
+  const handleDecision = async (r: AdminRegistration, action: 'approve' | 'reject') => {
+    if (!token || savingDecision !== null) return
+    const status = action === 'approve' ? 'approved' : 'rejected'
+    if (r.status !== 'pending') {
+      const decision = action === 'approve' ? 'Одобрить ранее отклонённую' : 'Отклонить ранее одобренную'
+      if (!confirm(`${decision} заявку?\n${r.user_name} · ${r.tournament_date} · ${r.tournament_name}\n\nБот попробует отправить судье новое решение в Telegram.`)) return
+    }
+    setSavingDecision(r.registration_id)
     try {
-      await api(`/api/v1/admin/registrations/${r.registration_id}/approve`, { method: 'POST', token })
-      setResultToast({ type: 'approved', userName: r.user_name, tournamentName: r.tournament_name })
-      setRegistrations((prev) =>
-        prev.map((x) => (x.registration_id === r.registration_id ? { ...x, status: 'approved' as const } : x))
+      const { notified } = await api<{ notified: boolean }>(
+        `/api/v1/admin/registrations/${r.registration_id}/${action}`,
+        { method: 'POST', token, body: JSON.stringify({ expected_status: r.status }) }
       )
-      setTimeout(() => setResultToast(null), 2500)
+      setResultToast({ type: status, notified, userName: r.user_name, tournamentName: r.tournament_name })
+      setRegistrations((prev) =>
+        prev.map((x) => (x.registration_id === r.registration_id ? { ...x, status } : x))
+      )
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Ошибка')
+    } finally {
+      setSavingDecision(null)
     }
   }
 
-  const handleReject = async (r: AdminRegistration) => {
-    if (!token) return
-    try {
-      await api(`/api/v1/admin/registrations/${r.registration_id}/reject`, { method: 'POST', token })
-      setResultToast({ type: 'rejected', userName: r.user_name, tournamentName: r.tournament_name })
-      setRegistrations((prev) =>
-        prev.map((x) => (x.registration_id === r.registration_id ? { ...x, status: 'rejected' as const } : x))
-      )
-      setTimeout(() => setResultToast(null), 2500)
-    } catch (err) {
-      alert(err instanceof Error ? err.message : 'Ошибка')
-    }
-  }
-
+  const todayMoscow = new Date().toLocaleDateString('sv-SE', { timeZone: 'Europe/Moscow' })
   const selectedSeasonLabel = seasonOptions.find((s) => s.key === statsSeason)?.label ?? statsSeason
 
   const downloadExport = async (url: string, filename: string, successMessage: string) => {
@@ -567,6 +572,9 @@ export default function AdminPage() {
               </p>
               <p className="text-sm opacity-90">
                 {resultToast.userName} · {resultToast.tournamentName}
+              </p>
+              <p className="text-sm font-medium">
+                {resultToast.notified ? 'Уведомление отправлено в Telegram' : 'Отправку в Telegram подтвердить не удалось'}
               </p>
             </div>
           </div>
@@ -1150,6 +1158,7 @@ export default function AdminPage() {
           <div className="space-y-2">
             {regsByTournament.map(({ tournament_id, tournament_name, tournament_date, tournament_month, regs }) => {
               const isExpanded = expandedTournamentIds.has(tournament_id)
+              const canDecide = tournament_date.split('.').reverse().join('-') >= todayMoscow
               const pendingCount = regs.filter((r) => r.status === 'pending').length
               return (
                 <div key={tournament_id} className="overflow-hidden rounded-lg border border-slate-200">
@@ -1199,11 +1208,14 @@ export default function AdminPage() {
                               {r.status === 'pending' ? 'На рассмотрении' : r.status === 'approved' ? 'Одобрена' : 'Отклонена'}
                             </span>
                           </div>
-                          {r.status === 'pending' && (
+                          {canDecide && (savingDecision === r.registration_id ? (
+                            <span role="status" className="pl-8 text-sm text-slate-600 sm:pl-0">Сохраняем решение…</span>
+                          ) : r.status === 'pending' ? (
                             <div className="flex shrink-0 flex-col gap-2 pl-8 sm:flex-row sm:pl-0 sm:rounded-lg sm:p-0.5 sm:transition-shadow sm:group-hover:shadow-[0_0_0_2px_rgb(148_163_184)]">
                               <button
                                 type="button"
-                                onClick={() => handleApprove(r)}
+                                disabled={savingDecision !== null}
+                                onClick={() => handleDecision(r, 'approve')}
                                 className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg bg-green-600 px-4 py-2.5 text-sm text-white hover:bg-green-700"
                               >
                                 <Check className="h-4 w-4" />
@@ -1211,14 +1223,26 @@ export default function AdminPage() {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => handleReject(r)}
+                                disabled={savingDecision !== null}
+                                onClick={() => handleDecision(r, 'reject')}
                                 className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-lg border border-red-300 px-4 py-2.5 text-sm text-red-600 hover:bg-red-50"
                               >
                                 <X className="h-4 w-4" />
                                 Отклонить
                               </button>
                             </div>
-                          )}
+                          ) : (r.status === 'approved' || r.status === 'rejected') && (
+                            <button
+                              type="button"
+                              disabled={savingDecision !== null}
+                              onClick={() => handleDecision(r, r.status === 'approved' ? 'reject' : 'approve')}
+                              aria-label={`Изменить решение для ${r.user_name} — ${r.status === 'approved' ? 'отклонить' : 'одобрить'} заявку`}
+                              className="ml-8 inline-flex min-h-[44px] items-center justify-center gap-2 rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm text-slate-700 hover:bg-slate-50 disabled:opacity-50 sm:ml-0"
+                            >
+                              <Pencil className="h-4 w-4" />
+                              Изменить решение
+                            </button>
+                          ))}
                         </div>
                       ))}
                     </div>

@@ -1,12 +1,11 @@
 import asyncio
 import logging
 from datetime import date, datetime, timedelta
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy.orm import joinedload
-from sqlalchemy import func, and_
+from sqlalchemy import func, and_, text
 from database import SessionLocal
 from models import User, Tournament, Registration, RegistrationStatus, JudgePayment, RegistrationCancellation
 from config import ADMIN_IDS, MAX_JUDGES_PER_TOURNAMENT, BOT_TOKEN, TELEGRAM_PROXY
@@ -256,139 +255,97 @@ def admin_registration_refusals_stats(
         db.close()
 
 
-async def _notify_judge_approve(user_id: int, tournament_name: str, tournament_date: str) -> None:
-    """Telegram при одобрении заявки."""
+class DecisionIn(BaseModel):
+    expected_status: Literal["pending", "approved", "rejected"]
+
+
+async def _notify_decision(uid: int, event: str, approved: bool, changed: bool) -> bool:
     if not BOT_TOKEN:
-        logger.warning("BOT_TOKEN не задан, Telegram-уведомление судье пропущено")
-        return
+        return False
+    prefix = "Решение по вашей заявке изменено. " if changed else ""
+    message = (f"✅ Вы утверждены для судейства турнира {event}!" if approved
+               else f"❌ Ваша заявка на судейство турнира {event} отклонена.")
     try:
         from aiogram import Bot
         bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY)
-        await bot.send_message(
-            user_id,
-            f"✅ Вы утверждены для судейства турнира <b>{tournament_date} {tournament_name}</b>!",
-            parse_mode="HTML"
-        )
-        await bot.session.close()
-        logger.info("Telegram approve отправлен user_id=%s", user_id)
-    except Exception as e:
-        logger.exception("Ошибка Telegram approve user_id=%s: %s", user_id, e)
+        try:
+            await bot.send_message(uid, prefix + message)
+        finally:
+            await (await bot.get_session()).close()
+        return True
+    except Exception:
+        logger.warning("Не подтверждена отправка решения в Telegram user_id=%s", uid)
+        return False
 
 
-async def _notify_judge_reject(user_id: int, tournament_name: str, tournament_date: str) -> None:
-    """Telegram при отклонении заявки."""
-    if not BOT_TOKEN:
-        logger.warning("BOT_TOKEN не задан, Telegram-уведомление судье пропущено")
-        return
-    try:
-        from aiogram import Bot
-        bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY)
-        await bot.send_message(
-            user_id,
-            f"❌ Ваша заявка на судейство турнира <b>{tournament_date} {tournament_name}</b> отклонена.",
-            parse_mode="HTML"
-        )
-        await bot.session.close()
-        logger.info("Telegram reject отправлен user_id=%s", user_id)
-    except Exception as e:
-        logger.exception("Ошибка Telegram reject user_id=%s: %s", user_id, e)
+async def _decide(registration_id: int, payload: Optional[DecisionIn], target: str):
+    expected = payload.expected_status if payload else RegistrationStatus.PENDING
+    approved = target == RegistrationStatus.APPROVED
+    with SessionLocal() as db:
+        # Serialize the capacity check, status transition and payroll update.
+        if db.get_bind().dialect.name == "sqlite":
+            db.execute(text("BEGIN IMMEDIATE"))
+        reg = db.query(Registration).filter_by(registration_id=registration_id).with_for_update().first()
+        if not reg:
+            raise HTTPException(404, "Заявка не найдена")
+        if reg.status != expected or expected == target:
+            raise HTTPException(409, "Решение уже принято. Обновите список заявок.")
+        tid, uid = reg.tournament_id, reg.user_id
+        tournament = db.query(Tournament).filter_by(tournament_id=tid).with_for_update().one()
+        if tournament.date < get_today():
+            raise HTTPException(409, "Фестиваль уже прошёл.")
+        blocked, email = reg.user.is_blocked, reg.user.email
+        name, day = tournament.name, format_date(tournament.date)
+        payments = db.query(JudgePayment).filter_by(user_id=uid, tournament_id=tid).all()
+        if approved:
+            if blocked:
+                raise HTTPException(409, "Судья заблокирован.")
+            count = db.query(Registration).filter_by(
+                tournament_id=tid, status=RegistrationStatus.APPROVED
+            ).count()
+            if count >= MAX_JUDGES_PER_TOURNAMENT:
+                raise HTTPException(409, "Достигнут лимит судей.")
+            if not payments:
+                db.add(JudgePayment(user_id=uid, tournament_id=tid))
+        elif expected == RegistrationStatus.APPROVED:
+            for payment in payments:
+                if (payment.is_paid or payment.amount is not None or payment.payment_date
+                        or payment.last_payment_response_status or payment.last_payment_response_date):
+                    raise HTTPException(409, "Есть данные об оплате. Сначала проверьте выплату.")
+                db.delete(payment)
+        reg.status = target
+        db.commit()
+
+    changed = expected != RegistrationStatus.PENDING
+    notified = False
+    if not blocked:
+        notified = await _notify_decision(uid, f"{day} {name}", approved, changed)
+        if email:
+            try:
+                from api.email_service import send_registration_approved_email, send_registration_rejected_email
+                send = send_registration_approved_email if approved else send_registration_rejected_email
+                await asyncio.to_thread(send, email, name, day)
+            except Exception:
+                logger.warning("Ошибка отправки решения по почте user_id=%s", uid)
+    return {"ok": True, "status": target, "notified": notified}
 
 
 @router.post("/registrations/{registration_id}/approve")
 async def admin_approve_registration(
     registration_id: int,
+    payload: Optional[DecisionIn] = None,
     admin: User = Depends(get_current_admin),
 ):
-    db = SessionLocal()
-    try:
-        reg = db.query(Registration).options(
-            joinedload(Registration.user),
-            joinedload(Registration.tournament),
-        ).filter(Registration.registration_id == registration_id).first()
-        if not reg:
-            raise HTTPException(status_code=404, detail="Registration not found")
-        if reg.status != RegistrationStatus.PENDING:
-            raise HTTPException(status_code=400, detail="Registration already processed")
-        approved_count = db.query(Registration).filter(
-            Registration.tournament_id == reg.tournament_id,
-            Registration.status == RegistrationStatus.APPROVED,
-        ).count()
-        if approved_count >= MAX_JUDGES_PER_TOURNAMENT:
-            raise HTTPException(status_code=400, detail="Max judges reached")
-        reg.status = RegistrationStatus.APPROVED
-        db.commit()
-
-        t = reg.tournament
-        u = reg.user
-        tournament_date = format_date(t.date)
-        tournament_name = t.name
-
-        existing = db.query(JudgePayment).filter(
-            JudgePayment.user_id == u.user_id,
-            JudgePayment.tournament_id == t.tournament_id,
-        ).first()
-        if not existing:
-            db.add(JudgePayment(
-                user_id=u.user_id,
-                tournament_id=t.tournament_id,
-                is_paid=False,
-                reminder_sent=False,
-            ))
-            db.commit()
-
-        await _notify_judge_approve(u.user_id, tournament_name, tournament_date)
-        if u.email:
-            from api.email_service import send_registration_approved_email
-            try:
-                send_registration_approved_email(u.email, tournament_name, tournament_date)
-                logger.info("Email approve отправлен на %s", u.email)
-            except Exception as e:
-                logger.exception("Ошибка email approve: %s", e)
-        else:
-            logger.info("Email approve пропущен: у судьи user_id=%s нет email", u.user_id)
-
-        return {"ok": True, "status": "approved"}
-    finally:
-        db.close()
+    return await _decide(registration_id, payload, RegistrationStatus.APPROVED)
 
 
 @router.post("/registrations/{registration_id}/reject")
 async def admin_reject_registration(
     registration_id: int,
+    payload: Optional[DecisionIn] = None,
     admin: User = Depends(get_current_admin),
 ):
-    db = SessionLocal()
-    try:
-        reg = db.query(Registration).options(
-            joinedload(Registration.user),
-            joinedload(Registration.tournament),
-        ).filter(Registration.registration_id == registration_id).first()
-        if not reg:
-            raise HTTPException(status_code=404, detail="Registration not found")
-        if reg.status != RegistrationStatus.PENDING:
-            raise HTTPException(status_code=400, detail="Registration already processed")
-        reg.status = RegistrationStatus.REJECTED
-        db.commit()
-
-        t = reg.tournament
-        u = reg.user
-        tournament_date = format_date(t.date)
-        tournament_name = t.name
-
-        await _notify_judge_reject(u.user_id, tournament_name, tournament_date)
-        if u.email:
-            from api.email_service import send_registration_rejected_email
-            try:
-                send_registration_rejected_email(u.email, tournament_name, tournament_date)
-                logger.info("Email reject отправлен на %s", u.email)
-            except Exception as e:
-                logger.exception("Ошибка email reject: %s", e)
-        else:
-            logger.info("Email reject пропущен: у судьи user_id=%s нет email", u.user_id)
-
-        return {"ok": True, "status": "rejected"}
-    finally:
-        db.close()
+    return await _decide(registration_id, payload, RegistrationStatus.REJECTED)
 
 
 # ========== Пользователи ==========
