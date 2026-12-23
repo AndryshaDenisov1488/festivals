@@ -506,7 +506,18 @@ async def edit_tournament_step(callback_query: types.CallbackQuery):
 
 
 async def process_edit_tournament_month(callback_query: types.CallbackQuery, state: FSMContext):
-    selected_month = callback_query.data.split('_')[-1]
+    if callback_query.from_user.id not in ADMIN_IDS:
+        await callback_query.answer("Нет доступа к редактированию турниров.", show_alert=True)
+        return
+    selected_month = callback_query.data.removeprefix("edit_tournament_month_")
+    if selected_month not in SEASON_MONTHS:
+        await callback_query.answer("Откройте редактирование и выберите месяц заново.", show_alert=True)
+        return
+    if await state.get_state() not in (
+        None, EditTournament.waiting_for_month.state, EditTournament.waiting_for_tournament_selection.state
+    ):
+        await callback_query.answer("Сначала завершите текущий ввод.", show_alert=True)
+        return
     session = SessionLocal()
     try:
         season_start, season_end = get_active_tournament_date_range()
@@ -524,8 +535,8 @@ async def process_edit_tournament_month(callback_query: types.CallbackQuery, sta
                 f"🏆 Выберите турнир в {selected_month} для изменения:",
                 reply_markup=kb
             )
-            await state.update_data(month=selected_month)
-            await EditTournament.waiting_for_tournament_selection.set()
+            await state.set_data({"month": selected_month})
+            await state.set_state(EditTournament.waiting_for_tournament_selection.state)
         else:
             await callback_query.message.answer(f"❌ Нет турниров в {selected_month}.")
             await state.finish()

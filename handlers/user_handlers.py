@@ -18,7 +18,7 @@ from services.excel_export import split_text
 from utils.error_monitor import get_error_monitor
 from utils.action_logger import get_action_logger, ActionType
 from services.payment_rules import is_special_judge, MIN_PAYMENT_AMOUNT
-from utils.date_utils import sort_month_names, sort_by_tournament_date, get_today
+from utils.date_utils import sort_month_names, sort_by_tournament_date, get_today, SEASON_MONTHS
 from utils.season import get_active_tournament_date_range
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ParseMode
 
@@ -884,7 +884,13 @@ async def my_registrations_step(callback_query: types.CallbackQuery):
 
 
 async def process_my_registrations_month(callback_query: types.CallbackQuery, state: FSMContext):
-    selected_month = callback_query.data.split('_')[-1]
+    selected_month = callback_query.data.removeprefix("my_registrations_month_")
+    if selected_month not in SEASON_MONTHS:
+        await callback_query.answer("Откройте «Мои записи» и выберите месяц заново.", show_alert=True)
+        return
+    if await state.get_state() not in (None, MyRegistrations.waiting_for_month.state):
+        await callback_query.answer("Сначала завершите текущий ввод.", show_alert=True)
+        return
     session = SessionLocal()
     try:
         season_start, season_end = get_active_tournament_date_range()
@@ -910,7 +916,7 @@ async def process_my_registrations_month(callback_query: types.CallbackQuery, st
             }.get(reg.status, 'Неизвестно')
 
             message_text += (
-                f"🏆 <b>{t.date.strftime('%d.%m.%Y')} - {t.name}</b>\n"  # Убрали location/time
+                f"🏆 <b>{t.date.strftime('%d.%m.%Y')} - {escape(t.name)}</b>\n"
                 f"🔖 Статус: {status_text}\n\n"
             )
 

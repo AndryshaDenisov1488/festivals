@@ -4,7 +4,8 @@ import sys
 import pytz
 import datetime
 
-from aiogram import Bot, Dispatcher, executor, types
+from aiogram import Dispatcher, executor, types
+from services.telegram_bot import FestivalBot
 from aiogram.contrib.fsm_storage.memory import MemoryStorage
 from aiogram.dispatcher.filters import Text
 from aiogram.dispatcher import FSMContext
@@ -74,7 +75,7 @@ from handlers.dashboard_handlers import (
 
 from states import (
     RegisterReferee, AddTournament, EditTournament, EditProfile,
-    MyRegistrations, CheckRegistrations, SendAllMessages, DeleteTournament,
+    CheckRegistrations, SendAllMessages, DeleteTournament,
     PaymentAmount, ManualPaymentInput, CorrectEarnings, LinkEmail,
 )
 
@@ -93,7 +94,7 @@ logger = logging.getLogger(__name__)
 Base.metadata.create_all(bind=engine)
 
 # ========== Бот/Диспетчер ==========
-bot = Bot(token=BOT_TOKEN, parse_mode="HTML", proxy=TELEGRAM_PROXY)
+bot = FestivalBot(token=BOT_TOKEN, parse_mode="HTML", proxy=TELEGRAM_PROXY, timeout=30)
 storage = MemoryStorage()
 dp = Dispatcher(bot, storage=storage)
 
@@ -280,7 +281,7 @@ dp.register_callback_query_handler(my_registrations_step, Text(equals="my_regist
 dp.register_callback_query_handler(
     process_my_registrations_month,
     lambda c: c.data and c.data.startswith("my_registrations_month_"),
-    state=MyRegistrations.waiting_for_month,
+    state="*",
 )
 
 # Редактирование профиля
@@ -344,7 +345,7 @@ dp.register_message_handler(process_add_tournament_name, state=AddTournament.wai
 dp.register_callback_query_handler(
     process_edit_tournament_month,
     lambda c: c.data and c.data.startswith("edit_tournament_month_"),
-    state=EditTournament.waiting_for_month,
+    state="*",
 )
 dp.register_callback_query_handler(
     process_edit_tournament_selection,

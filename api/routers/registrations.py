@@ -9,7 +9,8 @@ from database import SessionLocal
 from models import Registration, Tournament, User
 from utils.registration_cancellation import record_registration_cancellation
 from models import RegistrationStatus
-from config import MAX_JUDGES_PER_TOURNAMENT, CHANNEL_ID, ADMIN_EMAIL, TELEGRAM_PROXY
+from config import MAX_JUDGES_PER_TOURNAMENT, CHANNEL_ID, ADMIN_EMAIL
+from services.telegram_bot import telegram_bot
 from api.dependencies import get_current_user, get_db
 from api.utils import format_date, filter_by_search
 from utils.season import get_current_season_key, get_season_date_range, normalize_season_param
@@ -80,16 +81,15 @@ async def _notify_channel_new_registration(user_name: str, tournament_str: str) 
         logger.warning("Telegram-канал: BOT_TOKEN или CHANNEL_ID не заданы, уведомление пропущено")
         return
     try:
-        from aiogram import Bot
-        bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY)
-        await bot.send_message(
-            CHANNEL_ID,
-            "🔔 <b>Новая заявка</b>\n"
-            f"👤 <b>{user_name}</b>\n"
-            f"Турнир: <b>{tournament_str}</b>\n"
-            "Статус: На рассмотрении",
-            parse_mode="HTML"
-        )
+        async with telegram_bot(BOT_TOKEN) as bot:
+            await bot.send_message(
+                CHANNEL_ID,
+                "🔔 <b>Новая заявка</b>\n"
+                f"👤 <b>{user_name}</b>\n"
+                f"Турнир: <b>{tournament_str}</b>\n"
+                "Статус: На рассмотрении",
+                parse_mode="HTML"
+            )
         logger.info("Уведомление в канал отправлено: %s, %s", user_name, tournament_str)
     except Exception as e:
         logger.exception("Ошибка отправки в Telegram-канал: %s", e)
@@ -102,16 +102,15 @@ async def _notify_channel_cancel_registration(user_name: str, tournament_str: st
         logger.warning("Telegram-канал: BOT_TOKEN или CHANNEL_ID не заданы, уведомление пропущено")
         return
     try:
-        from aiogram import Bot
-        bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY)
-        await bot.send_message(
-            CHANNEL_ID,
-            "❌ <b>Заявка отменена</b>\n"
-            f"👤 <b>{user_name}</b>\n"
-            f"Турнир: <b>{tournament_str}</b>\n"
-            f"Предыдущий статус: {previous_status}",
-            parse_mode="HTML"
-        )
+        async with telegram_bot(BOT_TOKEN) as bot:
+            await bot.send_message(
+                CHANNEL_ID,
+                "❌ <b>Заявка отменена</b>\n"
+                f"👤 <b>{user_name}</b>\n"
+                f"Турнир: <b>{tournament_str}</b>\n"
+                f"Предыдущий статус: {previous_status}",
+                parse_mode="HTML"
+            )
         logger.info("Уведомление об отмене в канал отправлено: %s, %s", user_name, tournament_str)
     except Exception as e:
         logger.exception("Ошибка отправки в Telegram-канал: %s", e)

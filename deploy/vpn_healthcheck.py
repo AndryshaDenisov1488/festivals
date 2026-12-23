@@ -7,20 +7,29 @@ import time
 from pathlib import Path
 
 log = logging.getLogger('judges-vpn-health')
+HEARTBEAT = Path('/opt/judges_bot_v2/.cache/telegram-poll.ok')
+
+
+def poll_is_fresh(now):
+    try:
+        return 0 <= now - HEARTBEAT.stat().st_mtime < 65
+    except OSError:
+        return False
 
 
 def reachable(run):
     try:
         result = run(['curl', '--silent', '--show-error', '--noproxy', '', '--proxy',
-                      'http://10.200.0.2:8888', '--connect-timeout', '3', '--max-time', '8',
+                      'http://10.200.0.2:8888', '--connect-timeout', '9', '--max-time', '12',
                       '--output', '/dev/null', '--write-out', '%{http_code}', 'https://api.telegram.org'],
-                     capture_output=True, text=True, timeout=10)
+                     capture_output=True, text=True, timeout=14)
         return result.returncode == 0 and result.stdout.strip() in ('200', '302')
     except (OSError, subprocess.TimeoutExpired):
         return False
 
 
 def check(state_path, run=subprocess.run, now=None, sleep=time.sleep):
+    now_real = now is None
     now = time.time() if now is None else now
     # Respect intentional shutdown of the bot.
     if run(['systemctl', 'is-active', '--quiet', 'judges-bot'], timeout=10).returncode != 0:
@@ -29,9 +38,20 @@ def check(state_path, run=subprocess.run, now=None, sleep=time.sleep):
         state = json.loads(state_path.read_text())
     except (FileNotFoundError, ValueError):
         state = {}
-    state['failures'] = 0 if reachable(run) else state.get('failures', 0) + 1
+    # Idle long polls normally complete every 20 s. A slow DNS probe must
+    # never tear down a connection that is already receiving updates.
+    healthy = poll_is_fresh(now) or reachable(run)
+    if not healthy:
+        healthy = poll_is_fresh(time.time() if now_real else now)
+    state['failures'] = 0 if healthy else state.get('failures', 0) + 1
     status = 'healthy' if state['failures'] == 0 else 'unreachable'
     if state['failures'] >= 2 and now - state.get('last_recovery', 0) >= 180:
+        if run(['systemctl', 'is-active', '--quiet', 'judges-bot'], timeout=10).returncode != 0:
+            return 'bot_stopped'
+        if poll_is_fresh(time.time() if now_real else now):
+            state['failures'] = 0
+            save(state_path, state)
+            return 'healthy'
         state['last_recovery'] = now
         state['failures'] = 0
         # Persist cooldown before restarting anything, including on exceptions.

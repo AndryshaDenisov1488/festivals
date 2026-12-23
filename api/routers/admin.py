@@ -1,5 +1,6 @@
 import asyncio
 import logging
+from contextlib import AsyncExitStack
 from datetime import date, datetime, timedelta
 from typing import Literal, Optional
 
@@ -8,7 +9,8 @@ from pydantic import BaseModel
 from sqlalchemy import func, and_, text
 from database import SessionLocal
 from models import User, Tournament, Registration, RegistrationStatus, JudgePayment, RegistrationCancellation
-from config import ADMIN_IDS, MAX_JUDGES_PER_TOURNAMENT, BOT_TOKEN, TELEGRAM_PROXY
+from config import ADMIN_IDS, MAX_JUDGES_PER_TOURNAMENT, BOT_TOKEN
+from services.telegram_bot import telegram_bot
 from api.schemas.payments import PaymentAmount
 from api.dependencies import get_current_admin
 from api.utils import format_date, filter_by_search
@@ -79,11 +81,9 @@ async def broadcast(
     from config import BOT_TOKEN
     if not BOT_TOKEN or not payload.message:
         raise HTTPException(status_code=400, detail="Invalid request")
-    from aiogram import Bot
-    bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY)
-    db = SessionLocal()
-    try:
-        users = db.query(User).all()
+    with SessionLocal() as db:
+        users = db.query(User.user_id).filter(User.is_blocked.is_(False)).all()
+    async with telegram_bot(BOT_TOKEN) as bot:
         ok, fail = 0, 0
         for u in users:
             try:
@@ -92,9 +92,6 @@ async def broadcast(
             except Exception:
                 fail += 1
         return {"total": len(users), "ok": ok, "fail": fail}
-    finally:
-        db.close()
-        await bot.session.close()
 
 
 @router.get("/registrations")
@@ -266,12 +263,8 @@ async def _notify_decision(uid: int, event: str, approved: bool, changed: bool) 
     message = (f"✅ Вы утверждены для судейства турнира {event}!" if approved
                else f"❌ Ваша заявка на судейство турнира {event} отклонена.")
     try:
-        from aiogram import Bot
-        bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY)
-        try:
+        async with telegram_bot(BOT_TOKEN) as bot:
             await bot.send_message(uid, prefix + message)
-        finally:
-            await (await bot.get_session()).close()
         return True
     except Exception:
         logger.warning("Не подтверждена отправка решения в Telegram user_id=%s", uid)
@@ -555,15 +548,13 @@ async def admin_create_tournament(
         users = [u for u in db.query(User).all() if not getattr(u, "is_blocked", False)]
         if BOT_TOKEN:
             try:
-                from aiogram import Bot
-                import asyncio
-                bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY)
-                for u in users:
-                    try:
-                        await bot.send_message(u.user_id, f"🆕 Добавлен турнир <b>{formatted}</b> в <b>{t.month}</b>.", parse_mode="HTML")
-                        await asyncio.sleep(0.05)
-                    except Exception:
-                        pass
+                async with telegram_bot(BOT_TOKEN) as bot:
+                    for u in users:
+                        try:
+                            await bot.send_message(u.user_id, f"🆕 Добавлен турнир <b>{formatted}</b> в <b>{t.month}</b>.", parse_mode="HTML")
+                            await asyncio.sleep(0.05)
+                        except Exception:
+                            pass
             except Exception as e:
                 logger.exception("Notify new tournament: %s", e)
         for u in users:
@@ -611,19 +602,18 @@ async def _notify_tournament_change(
     try:
         users = [u for u in db.query(User).all() if not getattr(u, "is_blocked", False)]
         if BOT_TOKEN:
-            from aiogram import Bot
-            bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY)
             message = (
                 "🔄 <b>Турнир изменён</b>\n\n"
                 f"🏆 <b>Турнир:</b> {new_date.strftime('%d.%m.%Y')} {new_name}\n\n"
                 "📝 <b>Изменения:</b>\n" + "\n".join(f"• {c}" for c in changes_html)
             )
-            for u in users:
-                try:
-                    await bot.send_message(u.user_id, message, parse_mode="HTML")
-                    await asyncio.sleep(0.05)
-                except Exception:
-                    pass
+            async with telegram_bot(BOT_TOKEN) as bot:
+                for u in users:
+                    try:
+                        await bot.send_message(u.user_id, message, parse_mode="HTML")
+                        await asyncio.sleep(0.05)
+                    except Exception:
+                        pass
         for u in users:
             if u.email:
                 try:
@@ -807,13 +797,13 @@ async def admin_earnings_request(
     """Отправить судье запрос указать заработок (бот + email)."""
     if not payload.payment_ids:
         raise HTTPException(status_code=400, detail="payment_ids required")
-    db = SessionLocal()
-    try:
+    async with AsyncExitStack() as stack:
+        db = stack.enter_context(SessionLocal())
         payments = (
             db.query(JudgePayment, Tournament, User)
             .join(Tournament, JudgePayment.tournament_id == Tournament.tournament_id)
             .join(User, JudgePayment.user_id == User.user_id)
-            .filter(JudgePayment.payment_id.in_(payload.payment_ids))
+            .filter(JudgePayment.payment_id.in_(payload.payment_ids), User.is_blocked.is_(False))
             .all()
         )
         if not payments:
@@ -827,9 +817,7 @@ async def admin_earnings_request(
             by_user[u.user_id].append((u, t))
         if not by_user:
             return {"sent": 0, "message": "Все суммы уже указаны"}
-        import asyncio
-        from aiogram import Bot
-        bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY) if BOT_TOKEN else None
+        bot = await stack.enter_async_context(telegram_bot(BOT_TOKEN)) if BOT_TOKEN else None
         sent = 0
         for user_id, items in by_user.items():
             user = items[0][0]
@@ -862,8 +850,6 @@ async def admin_earnings_request(
                 except Exception as e:
                     logger.exception("Earnings request email to %s: %s", user.email, e)
         return {"sent": sent}
-    finally:
-        db.close()
 
 
 async def _notify_tournament_deleted_background(
@@ -874,10 +860,7 @@ async def _notify_tournament_deleted_background(
     """Фоновая рассылка после DELETE /tournaments — не держит HTTP-ответ."""
     msg = f"❗️ Турнир «{title}» ({month}) удалён администратором из бота. Турнир отменён."
     if BOT_TOKEN:
-        from aiogram import Bot
-
-        bot = Bot(token=BOT_TOKEN, proxy=TELEGRAM_PROXY)
-        try:
+        async with telegram_bot(BOT_TOKEN) as bot:
             batch_size = 25
             user_ids = [uid for uid, _ in recipients]
             for index in range(0, len(user_ids), batch_size):
@@ -891,8 +874,6 @@ async def _notify_tournament_deleted_background(
                         logger.error("Notify delete to %s failed: %s", uid, result)
                 if index + batch_size < len(user_ids):
                     await asyncio.sleep(1)
-        finally:
-            await bot.session.close()
 
     from api.email_service import send_tournament_deleted_email
 

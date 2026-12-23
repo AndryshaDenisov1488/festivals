@@ -69,3 +69,25 @@ def test_waits_for_proxy_to_listen_after_start(tmp_path):
     assert health.check(state,run,now=1060,sleep=sleeps.append)=='recovered'
     assert sleeps==[1]
     assert sum('restart' in c for c in calls)==1
+
+
+def test_actual_poll_defeats_slow_probe(tmp_path, monkeypatch):
+    beat = tmp_path / "poll"
+    monkeypatch.setattr(health, "HEARTBEAT", beat)
+    state = tmp_path / "state.json"
+    state.write_text('{"failures":1}')
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "curl":
+            beat.touch()
+            return SimpleNamespace(returncode=28, stdout="")
+        return SimpleNamespace(returncode=0)
+
+    assert health.check(state, run) == "healthy"
+    assert health.check(state, run) == "healthy"
+    assert sum(c[0] == "curl" for c in calls) == 1
+    assert not any("restart" in c for c in calls)
+    assert json.loads(state.read_text())["failures"] == 0
+    assert not health.poll_is_fresh(beat.stat().st_mtime + 70)
