@@ -63,6 +63,21 @@ def payment_reminder_keyboard(payment_id: int):
     )
     return keyboard
 
+PAYMENT_AMOUNTS = tuple(range(5000, 10001, 500))
+
+
+def payment_amount_keyboard(payment_id: int):
+    keyboard = InlineKeyboardMarkup(row_width=3)
+    prefix = f"payment_amount_{payment_id}_"
+    keyboard.add(
+        *(InlineKeyboardButton(f"{amount:,} ₽".replace(",", " "), callback_data=f"{prefix}{amount}")
+          for amount in PAYMENT_AMOUNTS),
+        InlineKeyboardButton("Другая сумма", callback_data=prefix + "other"),
+    )
+    keyboard.row(InlineKeyboardButton("Отменить", callback_data=prefix + "cancel"))
+    return keyboard
+
+
 def earnings_menu_keyboard():
     """
     Меню заработка судьи

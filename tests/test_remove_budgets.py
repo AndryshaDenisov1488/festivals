@@ -79,13 +79,14 @@ from sqlalchemy import inspect
 from database import engine, SessionLocal
 from models import Base, User, Tournament, JudgePayment
 from services.payment_system import PaymentSystem, PAYMENT_REMINDER_ACTION_QUESTION
+from unittest.mock import patch
 
 Base.metadata.create_all(engine)
 assert "tournament_budgets" not in inspect(engine).get_table_names()
 with SessionLocal() as db:
     for uid in (1,2):
         db.add(User(user_id=uid, first_name="Иван", last_name="Иванов", function="Судья", category="ВК"))
-    db.add(Tournament(tournament_id=1, month="Ноябрь", date=date.today(), name="Морозово"))
+    db.add(Tournament(tournament_id=1, month="Ноябрь", date=date(2026, 11, 1), name="Морозово"))
     db.commit()
     db.add(JudgePayment(payment_id=1,user_id=1,tournament_id=1))
     db.commit()
@@ -95,7 +96,10 @@ class Bot:
 bot=Bot()
 system=PaymentSystem(bot)
 async def check():
-    assert await system.handle_payment_confirmation(1,False,expected_user_id=1)
+    # 09:00 → 17:00 МСК, вне ночной паузы независимо от времени запуска.
+    with patch("services.payment_system.datetime") as clock:
+        clock.now.return_value = datetime(2026, 11, 2, 6, tzinfo=timezone.utc)
+        assert await system.handle_payment_confirmation(1,False,expected_user_id=1)
     assert bot.messages[-1]["chat_id"] == 2
     with SessionLocal() as db:
         p=db.get(JudgePayment,1)

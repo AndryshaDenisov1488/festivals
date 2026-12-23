@@ -35,7 +35,7 @@ from handlers.user_handlers import (
     process_edit_profile_function, process_edit_profile_category,
     # Система заработка
     process_my_earnings, process_earnings_detailed, process_earnings_summary,
-    process_payment_yes, process_payment_no, process_payment_amount,
+    process_payment_yes, process_payment_no, process_payment_amount, process_payment_amount_choice,
     process_correct_earnings, process_correct_earnings_tournament, process_correct_earnings_amount,
 )
 from handlers.admin_handlers import (
@@ -300,6 +300,7 @@ dp.register_callback_query_handler(process_earnings_detailed, Text(equals="earni
 dp.register_callback_query_handler(process_earnings_summary, Text(equals="earnings_summary"), state="*")
 dp.register_callback_query_handler(process_payment_yes, lambda c: c.data and c.data.startswith("payment_yes_"), state="*")
 dp.register_callback_query_handler(process_payment_no, lambda c: c.data and c.data.startswith("payment_no_"), state="*")
+dp.register_callback_query_handler(process_payment_amount_choice, Text(startswith="payment_amount_"), state="*")
 dp.register_message_handler(process_payment_amount, state=PaymentAmount.waiting_for_amount)
 
 # Исправление заработка судьей

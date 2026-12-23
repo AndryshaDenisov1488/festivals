@@ -11,13 +11,13 @@ import sqlite3
 from database import SessionLocal
 from models import User, Tournament, Registration, RegistrationStatus, JudgePayment
 from utils.registration_cancellation import record_registration_cancellation
-from states import EditProfile, MyRegistrations, CorrectEarnings, LinkEmail
+from states import EditProfile, MyRegistrations, CorrectEarnings, LinkEmail, PaymentAmount
 from config import CHANNEL_ID, MAX_MESSAGE_LENGTH, MAX_JUDGES_PER_TOURNAMENT, WEB_PORTAL_URL, ADMIN_EMAIL
 from keyboards import main_menu
 from services.excel_export import split_text
 from utils.error_monitor import get_error_monitor
 from utils.action_logger import get_action_logger, ActionType
-from services.payment_rules import is_special_judge
+from services.payment_rules import is_special_judge, MIN_PAYMENT_AMOUNT
 from utils.date_utils import sort_month_names, sort_by_tournament_date, get_today
 from utils.season import get_active_tournament_date_range
 from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ParseMode
@@ -1064,115 +1064,158 @@ async def process_earnings_summary(callback_query: types.CallbackQuery, state: F
     
     await callback_query.answer()
 
-async def process_payment_yes(callback_query: types.CallbackQuery, state: FSMContext):
-    """Судья подтвердил оплату"""
-    try:
-        payment_id = int(callback_query.data.split('_')[-1])
-        
-        # Создаем клавиатуру с кнопкой отмены
-        from keyboards import InlineKeyboardMarkup, InlineKeyboardButton
-        cancel_keyboard = InlineKeyboardMarkup()
-        cancel_keyboard.add(InlineKeyboardButton("❌ Отменить", callback_data='cancel_payment_input'))
-        cancel_keyboard.add(InlineKeyboardButton("🔙 В главное меню", callback_data='back_to_main'))
-        
-        await callback_query.message.answer(
-            "💰 <b>Отлично!</b>\n\n"
-            "А сколько вам заплатили? Введите сумму и отправьте сообщением (только число):\n\n"
-            "<i>Минимальная сумма: 3500 рублей</i>",
-            parse_mode=ParseMode.HTML,
-            reply_markup=cancel_keyboard
-        )
-        
-        # Сохраняем ID платежа в состоянии
-        from states import PaymentAmount
-        await PaymentAmount.waiting_for_amount.set()
-        await state.update_data(payment_id=payment_id)
-        
-        # Регистрируем сессию в FSM Guard
-        from utils.fsm_guard import get_fsm_guard
-        fsm_guard = get_fsm_guard()
-        fsm_guard.start_session(callback_query.from_user.id, "PaymentAmount", state)
-        
-        await callback_query.answer()
-        
-    except (ValueError, IndexError) as e:
-        logger.error(f"Ошибка в process_payment_yes: {e}")
-        await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
-        await callback_query.answer()
-    except Exception as e:
-        logger.error(f"Неожиданная ошибка в process_payment_yes: {e}")
-        await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
-        await callback_query.answer()
+def _unpaid_event(payment_id: int, user_id: int):
+    with SessionLocal() as db:
+        event = db.query(Tournament).join(JudgePayment).filter(
+            JudgePayment.payment_id == payment_id,
+            JudgePayment.user_id == user_id,
+            JudgePayment.is_paid.is_(False),
+            JudgePayment.user.has(is_blocked=False),
+        ).first()
+        if event:
+            return f"{event.date:%d.%m.%Y} · {escape(event.name)}"
 
-async def process_payment_no(callback_query: types.CallbackQuery):
-    """Судья сообщил, что не получил оплату"""
+
+async def _finish_amount_input(state: FSMContext, user_id: int, payment_id: int = None):
+    from utils.fsm_guard import get_fsm_guard
+
+    if await state.get_state() != PaymentAmount.waiting_for_amount.state:
+        return
+    if payment_id is not None and (await state.get_data()).get("payment_id") != payment_id:
+        return
+    get_fsm_guard().end_session(user_id)
+    await state.finish()
+
+
+async def _close_payment_buttons(message: types.Message):
     try:
-        from services.payment_system import get_payment_system
-        
-        payment_id = int(callback_query.data.split('_')[-1])
-        payment_system = get_payment_system(callback_query.bot)
-        
-        await payment_system.handle_payment_confirmation(payment_id, False)
-        
-        await callback_query.message.answer(
-            "😔 <b>Понятно...</b>\n\n"
-            "Мы уведомили администратора о том, что оплата не поступила.\n"
-            "Когда деньги придут, нажмите «Да, заплатил» в следующем вопросе и укажите сумму.\n"
-            "Надеемся, что ситуация скоро решится! 🤞",
-            parse_mode=ParseMode.HTML
+        await message.edit_reply_markup(reply_markup=None)
+    except Exception:
+        logger.warning("Не удалось убрать кнопки выплаты", exc_info=True)
+
+
+async def process_payment_yes(callback_query: types.CallbackQuery, state: FSMContext):
+    """Показываем выбор без привязки кнопок к таймауту ручного ввода."""
+    from keyboards import payment_amount_keyboard
+
+    uid = callback_query.from_user.id
+    payment_id = int(callback_query.data.split("_")[-1])
+    event = _unpaid_event(payment_id, uid)
+    if not event:
+        await callback_query.answer("Выплата уже подтверждена или недоступна.", show_alert=True)
+        return
+    await _finish_amount_input(state, uid)
+    await callback_query.message.answer(
+        f"💰 <b>Сколько вам заплатили?</b>\n{event}\n\n"
+        "Выберите сумму в рублях. Если её нет в списке, нажмите «Другая сумма».",
+        parse_mode=ParseMode.HTML,
+        reply_markup=payment_amount_keyboard(payment_id),
+    )
+    await callback_query.answer()
+
+
+async def process_payment_amount_choice(callback_query: types.CallbackQuery, state: FSMContext):
+    from keyboards import PAYMENT_AMOUNTS
+    from services.payment_system import get_payment_system
+    from utils.fsm_guard import get_fsm_guard
+
+    match = re.fullmatch(r"payment_amount_([1-9][0-9]{0,17})_(other|cancel|[0-9]{4,5})", callback_query.data)
+    if not match:
+        await callback_query.answer("Некорректная кнопка.", show_alert=True)
+        return
+    payment_id, choice = int(match[1]), match[2]
+    uid = callback_query.from_user.id
+    msg = callback_query.message
+    if choice == "cancel":
+        await _finish_amount_input(state, uid, payment_id)
+        await _close_payment_buttons(msg)
+        await callback_query.answer("Ввод отменён.")
+        return
+    if choice == "other":
+        event = _unpaid_event(payment_id, uid)
+        if not event:
+            await callback_query.answer("Выплата уже подтверждена или недоступна.", show_alert=True)
+            return
+        current = await state.get_state()
+        if current and current != PaymentAmount.waiting_for_amount.state:
+            await callback_query.answer("Сначала завершите текущий ввод.", show_alert=True)
+            return
+        await state.set_state(PaymentAmount.waiting_for_amount.state)
+        await state.set_data({"payment_id": payment_id})
+        get_fsm_guard().start_session(uid, "PaymentAmount", state)
+        minimum = "" if is_special_judge(uid) else f" Минимум — {MIN_PAYMENT_AMOUNT} ₽."
+        await msg.answer(
+            f"{event}\nВведите сумму в рублях, например 6200 или 6200,50.{minimum}",
+            parse_mode=ParseMode.HTML,
+            reply_markup=InlineKeyboardMarkup().add(
+                InlineKeyboardButton("Отменить", callback_data=f"payment_amount_{payment_id}_cancel")
+            ),
         )
-        
         await callback_query.answer()
-        
-    except (ValueError, IndexError) as e:
-        logger.error(f"Ошибка в process_payment_no: {e}")
-        await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
-        await callback_query.answer()
-    except Exception as e:
-        logger.error(f"Неожиданная ошибка в process_payment_no: {e}")
-        await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
-        await callback_query.answer()
+        return
+
+    amount = int(choice)
+    if amount not in PAYMENT_AMOUNTS:
+        await callback_query.answer("Выберите сумму из списка.", show_alert=True)
+        return
+    ok = await get_payment_system(callback_query.bot).handle_payment_confirmation(
+        payment_id, True, amount, expected_user_id=uid
+    )
+    if not ok:
+        await callback_query.answer("Выплата недоступна или уже подтверждена. Проверьте «Мой заработок».", show_alert=True)
+        return
+    await _finish_amount_input(state, uid, payment_id)
+    await _close_payment_buttons(msg)
+    await callback_query.answer("Оплата сохранена.")
+
+
+async def process_payment_no(callback_query: types.CallbackQuery, state: FSMContext):
+    from services.payment_system import get_payment_system
+
+    payment_id = int(callback_query.data.split("_")[-1])
+    uid = callback_query.from_user.id
+    ok = await get_payment_system(callback_query.bot).handle_payment_confirmation(
+        payment_id, False, expected_user_id=uid
+    )
+    if not ok:
+        await callback_query.answer("Выплата уже подтверждена или недоступна.", show_alert=True)
+        return
+    await _finish_amount_input(state, uid, payment_id)
+    await callback_query.message.answer(
+        "Ответ сохранён. Когда деньги придут, нажмите «Да, заплатил» и выберите сумму."
+    )
+    await callback_query.answer()
+
 
 async def process_payment_amount(message: types.Message, state: FSMContext):
-    """Save the amount a judge says they were paid."""
-    try:
-        from services.payment_rules import parse_amount_message, check_payment_amount, rejection_text
-        from services.payment_system import get_payment_system
-        from utils.fsm_guard import get_fsm_guard
+    """Ручной ввод после выбора «Другая сумма»."""
+    from services.payment_rules import parse_amount_message, check_payment_amount, rejection_text
+    from services.payment_system import get_payment_system
+    from utils.fsm_guard import get_fsm_guard
 
-        data = await state.get_data()
-        amount, confirmed, err = parse_amount_message(message.text, data.get("pending_amount"))
-        if err:
-            await message.answer(err)
-            return
-        code = check_payment_amount(message.from_user.id, amount, confirmed)
-        if code != "ok":
-            await message.answer(rejection_text(code, amount))
-            if code == "non_standard":
-                await state.update_data(pending_amount=amount)
-            return
-        await state.update_data(pending_amount=None)
-
-        payment_id = data.get("payment_id")
-        if not payment_id:
-            await message.answer("Не удалось найти выплату. Обратитесь к администратору.")
-            await state.finish()
-            return
-
-        ok = await get_payment_system(message.bot).handle_payment_confirmation(
-            payment_id, True, amount, expected_user_id=message.from_user.id
-        )
-        get_fsm_guard().end_session(message.from_user.id)
-        if not ok:
-            await message.answer("Не удалось сохранить оплату. Возможно, она уже подтверждена.")
-            await state.finish()
-            return
-        await message.answer("Спасибо! Информация об оплате сохранена.", parse_mode=ParseMode.HTML)
-        await state.finish()
-    except Exception as e:
-        logger.error("process_payment_amount failed: %s", e)
-        await message.answer("Произошла ошибка. Попробуйте снова.")
-        await state.finish()
+    uid = message.from_user.id
+    data = await state.get_data()
+    payment_id = data.get("payment_id")
+    if not payment_id:
+        await _finish_amount_input(state, uid)
+        await message.answer("Снова нажмите «Да, заплатил» в вопросе об оплате.")
+        return
+    get_fsm_guard().update_activity(uid)
+    amount, confirmed, err = parse_amount_message(message.text, data.get("pending_amount"))
+    if err:
+        await message.answer(err)
+        return
+    code = check_payment_amount(uid, amount, confirmed)
+    if code != "ok":
+        await state.update_data(pending_amount=amount if code == "non_standard" else None)
+        await message.answer(rejection_text(code, amount))
+        return
+    ok = await get_payment_system(message.bot).handle_payment_confirmation(
+        payment_id, True, amount, expected_user_id=uid
+    )
+    await _finish_amount_input(state, uid, payment_id)
+    if not ok:
+        await message.answer("Не удалось сохранить оплату. Проверьте «Мой заработок».")
 
 
 async def process_correct_earnings(callback_query: types.CallbackQuery, state: FSMContext):

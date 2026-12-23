@@ -5,9 +5,11 @@
 
 import logging
 import asyncio
+import random
+from html import escape
 from datetime import datetime, time, timezone
 from typing import List, Optional
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import and_, func
 from sqlalchemy.exc import DatabaseError
 import sqlite3
@@ -445,104 +447,78 @@ class PaymentSystem:
                 logger.exception("Ошибка отправки email напоминания об оплате: %s", e)
     
     async def handle_payment_confirmation(self, payment_id: int, is_paid: bool, amount: Optional[float] = None, expected_user_id: Optional[int] = None):
-        """Обрабатывает подтверждение оплаты от судьи"""
-        session = SessionLocal()
-        
+        """Фиксируем ответ до запросов в Telegram. Повторный ответ не меняет оплаченную запись."""
         try:
-            payment = session.query(JudgePayment).filter(JudgePayment.payment_id == payment_id).first()
-            if not payment:
-                logger.error(f"Запись об оплате с ID {payment_id} не найдена")
-                return False
-            
-            if expected_user_id is not None and payment.user_id != expected_user_id:
-                logger.error("payment %s does not belong to user %s", payment_id, expected_user_id)
-                return False
-            if is_paid and payment.is_paid:
-                logger.info("payment %s is already paid", payment_id)
-                return False
-
-            now_utc = datetime.now(timezone.utc)
-
-            if is_paid:
-                # Судья подтвердил оплату
-                payment.is_paid = True
-                payment.payment_date = now_utc
-                payment.last_payment_response_status = "paid"
-                payment.last_payment_response_date = now_utc
-                payment.last_ignore_reminder_date = None
-                if amount is not None:
-                    payment.amount = amount
-                
-                # Отправляем саркастическое сообщение
-                sarcastic_messages = [
-                    "Вам повезло! 🍀",
-                    "Невероятно! 🤯",
-                    "Это же чудо! ✨",
-                    "Андрюша наконец-то заплатил! 🎉",
-                    "Не может быть! 😱"
-                ]
-                
-                import random
-                sarcastic_msg = random.choice(sarcastic_messages)
-                
-                if amount:
-                    message = (
-                        f"{sarcastic_msg}\n\n"
-                        f"💰 Сумма: {amount} руб.\n"
-                        f"📅 Дата: {payment.tournament.date.strftime('%d.%m.%Y')}\n"
-                        f"🏆 Турнир: {payment.tournament.name}\n\n"
-                        f"Спасибо за работу! 🙏"
+            with SessionLocal() as session:
+                query = session.query(JudgePayment).filter_by(payment_id=payment_id, is_paid=False)
+                if expected_user_id is not None:
+                    query = query.filter_by(user_id=expected_user_id).filter(
+                        JudgePayment.user.has(is_blocked=False)
                     )
+
+                now = datetime.now(timezone.utc)
+                changes = dict(
+                    last_payment_response_status="paid" if is_paid else "unpaid",
+                    last_payment_response_date=now,
+                    last_ignore_reminder_date=None,
+                )
+                if is_paid:
+                    if amount is None:
+                        return False
+                    changes.update(is_paid=True, payment_date=now, amount=amount)
                 else:
-                    message = (
-                        f"{sarcastic_msg}\n\n"
-                        f"📅 Дата: {payment.tournament.date.strftime('%d.%m.%Y')}\n"
-                        f"🏆 Турнир: {payment.tournament.name}\n\n"
-                        f"Спасибо за работу! 🙏"
-                    )
-                
-                if self.bot and not payment.user.is_blocked:
-                    await self.bot.send_message(
-                        chat_id=payment.user.user_id,
-                        text=message,
-                        parse_mode='HTML'
-                    )
-                
-                # Логируем действие (только если есть bot — action_logger может использовать его)
-                if self.action_logger and self.bot:
-                    await self.action_logger.log_action(
-                        ActionType.USER_CONFIRM_PAYMENT,
-                        f"Судья {payment.user.first_name} {payment.user.last_name} подтвердил оплату за турнир {payment.tournament.name}"
-                    )
-                
-            else:
-                # Судья не получил оплату - уведомляем админа (только если есть bot)
-                payment.last_payment_response_status = "unpaid"
-                payment.last_payment_response_date = now_utc
-                payment.last_ignore_reminder_date = None
-                payment.reminder_sent = True
-                # Следующая плановая проверка пойдет через 8 часов после ответа "Нет".
-                payment.reminder_date = now_utc
+                    changes.update(reminder_sent=True, reminder_date=now)
 
-                if self.bot:
-                    await self._notify_admin_about_unpaid_judge(payment)
-
-                # Логируем действие
-                if self.action_logger:
-                    await self.action_logger.log_action(
-                        ActionType.USER_REPORT_UNPAID,
-                        f"Судья {payment.user.first_name} {payment.user.last_name} сообщил о неоплате за турнир {payment.tournament.name}"
-                    )
-            
-            session.commit()
-            return True
-            
-        except Exception as e:
-            logger.error(f"Ошибка при обработке подтверждения оплаты: {e}")
-            session.rollback()
+                if query.update(changes, synchronize_session=False) != 1:
+                    logger.info("Выплата %s недоступна или уже подтверждена", payment_id)
+                    return False
+                # Снимок для уведомлений без открытой сессии БД.
+                payment = session.query(JudgePayment).options(
+                    joinedload(JudgePayment.user), joinedload(JudgePayment.tournament)
+                ).filter_by(payment_id=payment_id).one()
+                session.expunge_all()
+                session.commit()
+        except Exception:
+            logger.exception("Ошибка при обработке подтверждения оплаты payment_id=%s", payment_id)
             return False
-        finally:
-            session.close()
+
+        logger.info("Сохранён ответ payment_id=%s is_paid=%s", payment_id, is_paid)
+        if not self.bot:
+            return True
+
+        judge = payment.user
+        event = payment.tournament
+        try:
+            if is_paid and not judge.is_blocked:
+                greeting = random.choice((
+                    "Вам повезло! 🍀", "Невероятно! 🤯", "Это же чудо! ✨",
+                    "Андрюша наконец-то заплатил! 🎉", "Не может быть! 😱",
+                ))
+                shown = f"{amount:,.2f}".replace(",", " ").replace(".", ",").removesuffix(",00")
+                await self.bot.send_message(
+                    chat_id=judge.user_id,
+                    text=(
+                        f"{greeting}\n\n✅ Оплата сохранена: {shown} ₽\n"
+                        f"{event.date:%d.%m.%Y} · {escape(event.name)}\n\nСпасибо за работу! 🙏"
+                    ),
+                    parse_mode="HTML",
+                )
+            elif not is_paid:
+                await self._notify_admin_about_unpaid_judge(payment)
+        except Exception:
+            logger.exception("Ответ сохранён, ошибка уведомления payment_id=%s", payment_id)
+
+        if self.action_logger:
+            try:
+                action = ActionType.USER_CONFIRM_PAYMENT if is_paid else ActionType.USER_REPORT_UNPAID
+                verb = "подтвердил оплату" if is_paid else "сообщил о неоплате"
+                await self.action_logger.log_action(
+                    action,
+                    f"Судья {judge.first_name} {judge.last_name} {verb} за турнир {escape(event.name)}",
+                )
+            except Exception:
+                logger.exception("Ответ сохранён, ошибка журнала действий payment_id=%s", payment_id)
+        return True
     
     async def _notify_admin_about_unpaid_judge(self, payment: JudgePayment):
         """Уведомляет админа о неоплаченном судье"""
@@ -551,7 +527,7 @@ class PaymentSystem:
         message = (
             f"⚠️ <b>ВНИМАНИЕ! Неоплаченный судья</b>\n\n"
             f"👤 <b>Судья:</b> {payment.user.first_name} {payment.user.last_name}\n"
-            f"🏆 <b>Турнир:</b> {payment.tournament.name}\n"
+            f"🏆 <b>Турнир:</b> {escape(payment.tournament.name)}\n"
             f"📅 <b>Дата:</b> {payment.tournament.date.strftime('%d.%m.%Y')}\n\n"
             f"💸 <b>ОПЛАТИ, ИНАЧЕ У ТЕБЯ НЕ БУДУТ СУДИТЬ!</b> 😤"
         )
