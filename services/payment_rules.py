@@ -88,3 +88,16 @@ def parse_amount_message(text, pending_amount):
             return None, False, "Напишите «да» для подтверждения или введите новую сумму (например: 5000)."
         return None, False, "Введите число, например 5000 или 5000.50."
     return amount, confirmed, None
+
+
+def pending_confirmation(payment_id, amount, code):
+    """Only the payment that caused a warning may receive the subsequent reply."""
+    return {"payment_id": payment_id, "value": amount} if code == "non_standard" else None
+
+
+def parse_payment_reply(text, data):
+    pending = data.get("pending_amount")
+    if (isinstance(pending, dict) and data.get("payment_id")
+            and pending.get("payment_id") == data["payment_id"]):
+        return parse_amount_message(text, pending.get("value"))
+    return parse_amount_message(text, None)

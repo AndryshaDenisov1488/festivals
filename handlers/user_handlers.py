@@ -10,7 +10,7 @@ from sqlalchemy import and_
 import sqlite3
 from database import SessionLocal
 from models import User, Tournament, Registration, RegistrationStatus, JudgePayment
-from utils.registration_cancellation import record_registration_cancellation
+from services.registrations import Conflict, add_registration, cancel_registration as cancel_entry
 from states import EditProfile, MyRegistrations, CorrectEarnings, LinkEmail, PaymentAmount
 from config import CHANNEL_ID, MAX_MESSAGE_LENGTH, MAX_JUDGES_PER_TOURNAMENT, WEB_PORTAL_URL, ADMIN_EMAIL
 from keyboards import main_menu
@@ -405,41 +405,17 @@ async def process_tournament(callback_query: types.CallbackQuery):
     tournament_id = int(callback_query.data.split('_')[-1])
     session = SessionLocal()
     try:
-        tournament = session.query(Tournament).filter(Tournament.tournament_id == tournament_id).first()
         user = session.query(User).filter(User.user_id == callback_query.from_user.id).first()
-        if not user or not tournament:
-            await callback_query.message.answer("❌ Ошибка записи на турнир.")
+        if not user or user.is_blocked:
             return
-        if user.is_blocked:
-            return
-        if tournament.date < get_today():
-            await callback_query.message.answer("❌ Фестиваль уже прошёл. Запись на него закрыта.")
-            return
-
-        existing_registration = session.query(Registration).filter(
-            Registration.user_id == user.user_id,
-            Registration.tournament_id == tournament.tournament_id
-        ).first()
-        if existing_registration:
-            await callback_query.message.answer("ℹ️ Вы уже подали заявку на этот турнир.")
-            return
-
-        approved_count = session.query(Registration).filter(
-            Registration.tournament_id == tournament.tournament_id,
-            Registration.status == RegistrationStatus.APPROVED
-        ).count()
-        if approved_count >= MAX_JUDGES_PER_TOURNAMENT:
-            await callback_query.message.answer(
-                "❌ К сожалению, достигнуто максимальное количество судей на этот турнир."
+        try:
+            registration, tournament = add_registration(
+                session, user.user_id, tournament_id, MAX_JUDGES_PER_TOURNAMENT
             )
+        except Conflict as exc:
+            session.rollback()
+            await callback_query.message.answer(str(exc))
             return
-
-        registration = Registration(
-            user_id=user.user_id,
-            tournament_id=tournament.tournament_id,
-            status=RegistrationStatus.PENDING
-        )
-        session.add(registration)
         session.commit()
 
         logger.info(f"{user.first_name} {user.last_name} (ID: {user.user_id}) подал заявку на турнир {tournament.name}")
@@ -782,33 +758,15 @@ async def process_confirm_cancel(callback_query: types.CallbackQuery):
     reg_id = int(callback_query.data.split('_')[-1])
     session = SessionLocal()
     try:
-        registration = session.query(Registration).options(joinedload(Registration.tournament)).options(joinedload(Registration.user)).filter(
-            Registration.registration_id == reg_id
-        ).first()
-        if not registration:
-            await callback_query.message.answer("❌ Запись не найдена.")
+        try:
+            registration = cancel_entry(session, callback_query.from_user.id, reg_id)
+        except Conflict as exc:
+            session.rollback()
+            await callback_query.message.answer(str(exc))
             return
-
-        if registration.user_id != callback_query.from_user.id:
-            await callback_query.answer("Нельзя отменить чужую запись.", show_alert=True)
-            return
-
         user = registration.user
         t = registration.tournament
         old_status = registration.status
-
-        record_registration_cancellation(session, registration)
-        session.flush()
-
-        payment = session.query(JudgePayment).filter(
-            JudgePayment.user_id == user.user_id,
-            JudgePayment.tournament_id == t.tournament_id
-        ).first()
-        if payment:
-            session.delete(payment)
-            logger.info(f"Удалена запись об оплате для судьи {user.first_name} {user.last_name} (ID: {user.user_id}) на турнир {t.tournament_id}")
-
-        session.delete(registration)
         session.commit()
 
         logger.info(
@@ -955,9 +913,9 @@ async def process_my_earnings(callback_query: types.CallbackQuery, state: FSMCon
 
 async def process_earnings_detailed(callback_query: types.CallbackQuery, state: FSMContext):
     """Подробная информация о заработке"""
-    # Завершаем состояние PaymentAmount если оно активно
+    # Новый выбор не должен подтверждать сумму прошлого ввода.
     current_state = await state.get_state()
-    if current_state and current_state.startswith("PaymentAmount"):
+    if current_state and current_state.startswith(("PaymentAmount:", "ManualPaymentInput:", "CorrectEarnings:")):
         from utils.fsm_guard import get_fsm_guard
         fsm_guard = get_fsm_guard()
         fsm_guard.end_session(callback_query.from_user.id)
@@ -966,7 +924,11 @@ async def process_earnings_detailed(callback_query: types.CallbackQuery, state: 
     from services.payment_system import get_payment_system
     
     payment_system = get_payment_system(callback_query.bot)
-    earnings_data = payment_system.get_judge_earnings(callback_query.from_user.id)
+    try:
+        earnings_data = payment_system.get_judge_earnings(callback_query.from_user.id)
+    except Exception:
+        await callback_query.answer("Не удалось загрузить заработок. Попробуйте позже.", show_alert=True)
+        return
     
     if earnings_data['total_tournaments'] == 0:
         await callback_query.message.answer(
@@ -1022,9 +984,9 @@ async def process_earnings_detailed(callback_query: types.CallbackQuery, state: 
 
 async def process_earnings_summary(callback_query: types.CallbackQuery, state: FSMContext):
     """Краткий обзор заработка"""
-    # Завершаем состояние PaymentAmount если оно активно
+    # Новый выбор не должен подтверждать сумму прошлого ввода.
     current_state = await state.get_state()
-    if current_state and current_state.startswith("PaymentAmount"):
+    if current_state and current_state.startswith(("PaymentAmount:", "ManualPaymentInput:", "CorrectEarnings:")):
         from utils.fsm_guard import get_fsm_guard
         fsm_guard = get_fsm_guard()
         fsm_guard.end_session(callback_query.from_user.id)
@@ -1032,7 +994,11 @@ async def process_earnings_summary(callback_query: types.CallbackQuery, state: F
     from services.payment_system import get_payment_system
     
     payment_system = get_payment_system(callback_query.bot)
-    earnings_data = payment_system.get_judge_earnings(callback_query.from_user.id)
+    try:
+        earnings_data = payment_system.get_judge_earnings(callback_query.from_user.id)
+    except Exception:
+        await callback_query.answer("Не удалось загрузить заработок. Попробуйте позже.", show_alert=True)
+        return
     
     if earnings_data['total_tournaments'] == 0:
         await callback_query.message.answer(
@@ -1195,7 +1161,7 @@ async def process_payment_no(callback_query: types.CallbackQuery, state: FSMCont
 
 async def process_payment_amount(message: types.Message, state: FSMContext):
     """Ручной ввод после выбора «Другая сумма»."""
-    from services.payment_rules import parse_amount_message, check_payment_amount, rejection_text
+    from services.payment_rules import check_payment_amount, parse_payment_reply, pending_confirmation, rejection_text
     from services.payment_system import get_payment_system
     from utils.fsm_guard import get_fsm_guard
 
@@ -1207,13 +1173,13 @@ async def process_payment_amount(message: types.Message, state: FSMContext):
         await message.answer("Снова нажмите «Да, заплатил» в вопросе об оплате.")
         return
     get_fsm_guard().update_activity(uid)
-    amount, confirmed, err = parse_amount_message(message.text, data.get("pending_amount"))
+    amount, confirmed, err = parse_payment_reply(message.text, data)
     if err:
         await message.answer(err)
         return
     code = check_payment_amount(uid, amount, confirmed)
     if code != "ok":
-        await state.update_data(pending_amount=amount if code == "non_standard" else None)
+        await state.update_data(pending_amount=pending_confirmation(payment_id, amount, code))
         await message.answer(rejection_text(code, amount))
         return
     ok = await get_payment_system(message.bot).handle_payment_confirmation(
@@ -1226,9 +1192,9 @@ async def process_payment_amount(message: types.Message, state: FSMContext):
 
 async def process_correct_earnings(callback_query: types.CallbackQuery, state: FSMContext):
     """Обработчик кнопки 'Исправить заработок'"""
-    # Завершаем состояние PaymentAmount если оно активно
+    # Новый выбор не должен подтверждать сумму прошлого ввода.
     current_state = await state.get_state()
-    if current_state and current_state.startswith("PaymentAmount"):
+    if current_state and current_state.startswith(("PaymentAmount:", "ManualPaymentInput:", "CorrectEarnings:")):
         from utils.fsm_guard import get_fsm_guard
         fsm_guard = get_fsm_guard()
         fsm_guard.end_session(callback_query.from_user.id)
@@ -1321,11 +1287,11 @@ async def process_correct_earnings_tournament(callback_query: types.CallbackQuer
             return
         
         # Специальная проверка для Лизочки Марковой
-        is_special_judge = is_special_judge(payment.user_id)
+        special = is_special_judge(payment.user_id)
         
         current_amount = payment.amount if payment.amount else "не указана"
         
-        if is_special_judge:
+        if special:
             message_text = (
                 f"✏️ <b>Исправление заработка</b>\n\n"
                 f"Турнир: <b>{payment.tournament.name}</b>\n"
@@ -1349,7 +1315,7 @@ async def process_correct_earnings_tournament(callback_query: types.CallbackQuer
         
         await callback_query.message.answer(message_text, parse_mode=ParseMode.HTML, reply_markup=cancel_keyboard)
         
-        await state.update_data(payment_id=payment_id, is_special_judge=is_special_judge)
+        await state.set_data({"payment_id": payment_id, "is_special_judge": special})
         await CorrectEarnings.waiting_for_amount.set()
         
         # Регистрируем сессию в FSM Guard
@@ -1368,12 +1334,12 @@ async def process_correct_earnings_tournament(callback_query: types.CallbackQuer
 async def process_correct_earnings_amount(message: types.Message, state: FSMContext):
     """Correct an already saved payment amount."""
     try:
-        from services.payment_rules import parse_amount_message, check_payment_amount, rejection_text
+        from services.payment_rules import check_payment_amount, parse_payment_reply, pending_confirmation, rejection_text
         from services.payment_system import get_payment_system
         from utils.fsm_guard import get_fsm_guard
 
         data = await state.get_data()
-        amount, confirmed, err = parse_amount_message(message.text, data.get("pending_amount"))
+        amount, confirmed, err = parse_payment_reply(message.text, data)
         if err:
             await message.answer(err)
             return
@@ -1395,9 +1361,8 @@ async def process_correct_earnings_amount(message: types.Message, state: FSMCont
                 return
             code = check_payment_amount(payment.user_id, amount, confirmed)
             if code != "ok":
+                await state.update_data(pending_amount=pending_confirmation(payment_id, amount, code))
                 await message.answer(rejection_text(code, amount))
-                if code == "non_standard":
-                    await state.update_data(pending_amount=amount)
                 return
             old_amount = payment.amount
             tournament_name = payment.tournament.name

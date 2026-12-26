@@ -22,7 +22,6 @@ def earnings_payments_list(
     user: User = Depends(get_current_user),
 ):
     """Список всех выплат (оплаченных и ожидающих) с payment_id для confirm/correct"""
-    from datetime import date
 
     db = SessionLocal()
     try:
@@ -59,7 +58,10 @@ def earnings_detail(
     user: User = Depends(get_current_user),
 ):
     ps = PaymentSystem(bot=None)
-    data = ps.get_judge_earnings(user.user_id)
+    try:
+        data = ps.get_judge_earnings(user.user_id)
+    except Exception as exc:
+        raise HTTPException(503, "Не удалось получить сводку заработка.") from exc
     return {
         "total_tournaments": data["total_tournaments"],
         "total_amount": data["total_amount"],
@@ -84,7 +86,10 @@ def earnings_summary(
     user: User = Depends(get_current_user),
 ):
     ps = PaymentSystem(bot=None)
-    data = ps.get_judge_earnings(user.user_id)
+    try:
+        data = ps.get_judge_earnings(user.user_id)
+    except Exception as exc:
+        raise HTTPException(503, "Не удалось получить сводку заработка.") from exc
     total = data["total_tournaments"]
     amount = data["total_amount"]
     rating = "⭐ Начинающий судья"

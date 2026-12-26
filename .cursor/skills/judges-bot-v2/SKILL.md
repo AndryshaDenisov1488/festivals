@@ -1,24 +1,24 @@
 ---
 name: judges-bot-v2
 description: >-
-  ULTRA-документация Judges Bot v2 (festsfs.ru). Путь: /root/judges_bot_v2.
-  reference.md содержит ПОЛНЫЙ исходный код всех файлов, API, модели, схемы БД.
-  При ЛЮБОЙ задаче — читать reference.md ПЕРВЫМ. Не сканировать проект. При изменении кода — синхронизировать SKILL.md и reference.md. После каждого изменения — commit и push. Сервер: ffkm-server.
+  Judges Bot v2 (festsfs.ru), MainStream, /opt/judges_bot_v2.
+  Начните с актуальных дополнений к reference.md. Сверяйте исторические фрагменты с файлами текущей ревизии.
+  При изменениях синхронизируйте SKILL.md и reference.md. Выпуск проводите по правилам рабочей области.
 ---
 
 # Judges Bot v2 — Ultra Skill
 
 ## ОБЯЗАТЕЛЬНО ПЕРВЫМ ДЕЛОМ
 
-1. **[reference.md](reference.md)** — исчерпывающая документация (до 3.5MB):
+1. **[reference.md](reference.md)** — актуальные дополнения и исторический снимок:
    - Часть I: Executive Summary
    - Часть IV: Все API маршруты
    - Часть V: Все классы и модели
    - Часть VII: Схема БД
    - Часть XII: Пофайловый анализ (каждый файл)
-   - **Часть XIII: ПОЛНЫЙ исходный код всех файлов**
-2. **[README.md](../../README.md)** — обзор для человека
-3. Сервер: `/root/.cursor/skills/ffkm-server/SKILL.md`
+   - Часть XIII — исторический снимок и ссылки на актуальные исходники
+2. **[README.md](../../../README.md)** — обзор для человека
+3. Регламент резервирования — `FFKM/backup-ops/RELEASE-BACKUP.md` в рабочей области Developments.
 
 ## Карточка
 
@@ -27,15 +27,20 @@ description: >-
 | Путь | `/opt/judges_bot_v2` (актуальный сервер `31.128.41.221:2222`, пользователь сервиса `judges`; прежний `5.129.221.244` не production) |
 | URL | https://festsfs.ru |
 | Порт | 3000 (Next.js), 8101 (API) |
-| БД | SQLite: bot_database.db |
+| БД | SQLite в WAL, `bot_database.db`, миграция `0006_remove_tournament_budgets` → `0007_festival_integrity` |
+| Сервер | MainStream, `/opt/judges_bot_v2`, пользователь `judges` |
+| Стек | Python 3.11, Node.js 22, Next.js 16 standalone |
 | Systemd | `judges-bot, judges-api, judges-web` |
 
-## Команды
+## Выпуск с 0007
 
-```bash
-systemctl restart judges-bot judges-api judges-web
-journalctl -u judges-bot -f
-```
+`judges-bot` ведёт единственный polling и очередь отправок. `judges-api` и бот совместно
+пишут в SQLite. Проверьте согласованность версий обоих приложений и `judges-web`.
+Перед сборкой проверьте место по профилю `festivals`. Для миграции остановите запись,
+получите одну свежую согласованную копию с проверенным восстановлением и проверьте
+переход на изолированной копии. Следуйте части XI в [reference.md](reference.md).
+Ошибка проверки блокирует выпуск. При откате сохраняйте журнал и новые данные.
+Сопоставьте отдельно установленный `judges-vpn-health` с кодом из `deploy/`.
 
 ## Навигация по reference.md
 
@@ -52,7 +57,7 @@ journalctl -u judges-bot -f
 | X | Git |
 | XI | Операции, деплой |
 | XII | Пофайловый анализ |
-| **XIII** | **Полный исходный код** |
+| XIII | Ссылки на исходники и исторический снимок |
 | XIV | README, ТЗ, приложения |
 
 ## Синхронизация skill-документации
@@ -63,7 +68,7 @@ journalctl -u judges-bot -f
 |----------------|--------------|
 | API, модели, схема БД, env, systemd, nginx | [reference.md](reference.md) — части IV, V, VI, VII, VIII–IX |
 | Новый/удалённый файл, существенная логика | [reference.md](reference.md) — части XII и XIII |
-| URL, порты, systemd, команды, обзор продукта | этот `SKILL.md` (карточка, команды) и [README.md](../../README.md) |
+| URL, порты, systemd, команды, обзор продукта | этот `SKILL.md` (карточка, команды) и [README.md](../../../README.md) |
 | Краткие правила workflow | этот `SKILL.md` |
 
 Правила:
@@ -73,7 +78,7 @@ journalctl -u judges-bot -f
 
 ## Обязательный Git workflow
 
-**После успешного внесения изменений** (новые свойства, фичи, фиксы, правки конфигурации):
+После проверок и независимого PASS соблюдайте границы поручения и порядок выпуска MainStream.
 
 1. `git status` — убедиться, что в коммит не попадают `.env`, секреты, `venv/`, `node_modules/`, локальные БД.
 2. `git add` — только релевантные файлы задачи.

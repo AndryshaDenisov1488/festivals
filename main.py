@@ -1,4 +1,3 @@
-import asyncio
 import logging
 import sys
 import pytz
@@ -6,6 +5,7 @@ import datetime
 
 from aiogram import Dispatcher, executor, types
 from services.telegram_bot import FestivalBot
+from services import delivery
 from aiogram.contrib.fsm_storage.memory import MemoryStorage
 from aiogram.dispatcher.filters import Text
 from aiogram.dispatcher import FSMContext
@@ -17,7 +17,6 @@ from database import engine, SessionLocal
 from models import Base, Registration, Tournament, RegistrationStatus, User
 from utils.error_monitor import init_error_monitor, get_error_monitor
 from utils.action_logger import init_action_logger
-from utils.menu_manager import get_menu_manager
 from utils.fsm_guard import get_fsm_guard
 
 # === HANDLERS ===
@@ -91,7 +90,11 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # ========== База ==========
-Base.metadata.create_all(bind=engine)
+from sqlalchemy import inspect
+if not inspect(engine).has_table("users"):
+    Base.metadata.create_all(bind=engine)
+elif not all(inspect(engine).has_table(table) for table in ("identifier_sequences", "notification_deliveries", "notification_batches")):
+    raise RuntimeError("Требуется установка миграции 0007_festival_integrity до запуска бота.")
 
 # ========== Бот/Диспетчер ==========
 bot = FestivalBot(token=BOT_TOKEN, parse_mode="HTML", proxy=TELEGRAM_PROXY, timeout=30)
@@ -120,6 +123,19 @@ class BlockedUserMiddleware(BaseMiddleware):
             raise CancelHandler()
 
 
+    async def on_post_process_message(self, message, results, data):
+        if message.from_user:
+            await get_fsm_guard().sync(message.from_user.id, dp.current_state(
+                chat=message.chat.id, user=message.from_user.id
+            ))
+
+    async def on_post_process_callback_query(self, callback_query, results, data):
+        if callback_query.from_user and callback_query.message:
+            await get_fsm_guard().sync(callback_query.from_user.id, dp.current_state(
+                chat=callback_query.message.chat.id, user=callback_query.from_user.id
+            ))
+
+
 dp.middleware.setup(BlockedUserMiddleware())
 
 # ========== Планировщик ==========
@@ -132,40 +148,29 @@ async def reminder_job():
     """
     session = SessionLocal()
     try:
-        tomorrow = datetime.date.today() + datetime.timedelta(days=1)
-        tournaments_tomorrow = session.query(Tournament).filter(Tournament.date == tomorrow).all()
-
-        for t in tournaments_tomorrow:
-            regs_approved = session.query(Registration).filter(
+        from html import escape
+        from utils.date_utils import get_today
+        from services.registrations import serialize_writes
+        serialize_writes(session)
+        tomorrow = get_today() + datetime.timedelta(days=1)
+        for t in session.query(Tournament).filter_by(date=tomorrow).all():
+            recipients = session.query(User.user_id, User.email).join(Registration).filter(
                 Registration.tournament_id == t.tournament_id,
-                Registration.status == RegistrationStatus.APPROVED
+                Registration.status == RegistrationStatus.APPROVED,
+                User.is_blocked.is_(False),
             ).all()
-            for reg in regs_approved:
-                user = reg.user
-                if user.is_blocked:
+            for uid, email in recipients:
+                event_id = f"tomorrow:{t.tournament_id}:{tomorrow}:{uid}"
+                if session.get(delivery.Batch, event_id):
                     continue
-                text = (
-                    f"Добрый день!\n"
-                    f"Напоминаю, что вы утверждены судить турнир <b>{t.date.strftime('%d.%m.%Y')} {t.name}</b> завтра.\n"
-                    f"Если ваши планы поменялись, напишите Андрюше."
-                )
-                try:
-                    await bot.send_message(user.user_id, text, parse_mode="HTML")
-                    logger.info("[reminder_job] Sent reminder to user_id=%s", user.user_id)
-                except Exception as e:
-                    logger.error("[reminder_job] Could not send to user_id=%s: %s", user.user_id, e)
-                if user.email:
-                    try:
-                        from api.email_service import send_tournament_reminder_email
-                        await asyncio.to_thread(
-                            send_tournament_reminder_email,
-                            user.email,
-                            t.name,
-                            t.date.strftime('%d.%m.%Y'),
-                        )
-                        logger.info("[reminder_job] Sent reminder email to %s", user.email)
-                    except Exception as e:
-                        logger.exception("[reminder_job] Email reminder failed for %s: %s", user.email, e)
+                text = (f"Добрый день!\nНапоминаю, что вы утверждены судить турнир "
+                        f"<b>{t.date:%d.%m.%Y} {escape(t.name)}</b> завтра.\n"
+                        "Если ваши планы поменялись, сообщите организатору.")
+                delivery.enqueue(session, event_id, {
+                    "text": text, "mail": ["tomorrow", t.name, f"{t.date:%d.%m.%Y}"],
+                    "assignment": [t.tournament_id, tomorrow.isoformat()],
+                }, [(uid, email)])
+        session.commit()
     except Exception as e:
         logger.exception("[reminder_job] Unexpected error")
         # Отправляем критическую ошибку в канал мониторинга
@@ -186,9 +191,9 @@ async def payment_reminder_job():
         payment_system = get_payment_system(bot)
         
         # Отправляем напоминания судьям
-        reminders_sent = await payment_system.send_payment_reminders()
-        if reminders_sent > 0:
-            logger.info(f"[payment_reminder_job] Sent {reminders_sent} payment reminders")
+        reminders_queued = await payment_system.send_payment_reminders()
+        if reminders_queued > 0:
+            logger.info(f"[payment_reminder_job] Queued {reminders_queued} payment reminders")
             
     except Exception as e:
         logger.exception("[payment_reminder_job] Unexpected error")
@@ -218,6 +223,8 @@ async def on_startup(_):
     scheduler.add_job(payment_reminder_job, trigger="cron", hour="8-22", minute="*/5",
                       id="payment_reminder_job", replace_existing=True)
     
+    scheduler.add_job(delivery.drain, "interval", seconds=10, args=[bot], id="deliveries",
+                      max_instances=1, coalesce=True)
     scheduler.start()
     logger.info("Scheduler started")
 
@@ -324,7 +331,6 @@ dp.register_callback_query_handler(admin_actions, Text(equals="admin_review_regi
 dp.register_callback_query_handler(admin_actions, Text(equals="admin_delete_tournament"), state="*")
 
 # КНОПКА «Назад в админ-меню» (универсальная)
-from keyboards import admin_menu_keyboard
 async def _go_admin_menu(cb: types.CallbackQuery, state: FSMContext):
     from utils.menu_manager import get_menu_manager
     menu_manager = get_menu_manager()
@@ -418,30 +424,22 @@ dp.register_callback_query_handler(show_admin_dashboard, Text(equals="admin_dash
 dp.register_callback_query_handler(show_detailed_stats, Text(equals="admin_detailed_stats"), state="*")
 
 
-# Обработчик для выхода из состояния PaymentAmount при нажатии других кнопок
-async def _handle_callback_in_payment_state(cb: types.CallbackQuery, state: FSMContext):
-    """Обрабатывает callback-запросы во время состояния PaymentAmount"""
-    current_state = await state.get_state()
-    if current_state and current_state.startswith("PaymentAmount"):
-        # Пользователь в состоянии ожидания ввода суммы оплаты
-        # Завершаем состояние и позволяем обработать callback нормально
-        from utils.fsm_guard import get_fsm_guard
-        fsm_guard = get_fsm_guard()
-        fsm_guard.end_session(cb.from_user.id)
-        await state.finish()
-        logger.info(f"Завершено состояние PaymentAmount для user_id={cb.from_user.id} при нажатии кнопки {cb.data}")
-
-# ПОСЛЕДНИЙ — безопасный «дебаг»-логгер на непойманные колбэки
 async def _debug_unhandled_cb(cb: types.CallbackQuery, state: FSMContext):
-    # Сначала проверяем, не нужно ли выйти из PaymentAmount
-    await _handle_callback_in_payment_state(cb, state)
-    
-    logging.getLogger("debug.cb").warning("UNHANDLED CALLBACK: %r (state=%s)", cb.data, await state.get_state())
-    try:
-        await cb.answer()
-    except Exception as e:
-        logging.getLogger("debug.cb").error("Failed to answer unhandled callback: %s", e)
-dp.register_callback_query_handler(_debug_unhandled_cb, lambda c: True)
+    await cb.answer("Эта кнопка устарела. Откройте меню через /start.", show_alert=True)
+
+
+dp.register_callback_query_handler(_debug_unhandled_cb, lambda c: True, state="*")
+
+
+async def _resume_hint(message: types.Message):
+    await message.answer(
+        "Нет активного шага. Если диалог прервался, проверьте сохранённые данные в /start "
+        "и заново выберите действие. Для привязки почты используйте /link_email."
+    )
+
+
+dp.register_message_handler(_resume_hint, state=None)
+
 
 if __name__ == "__main__":
     logger.info("Запуск бота...")

@@ -1,7 +1,8 @@
 'use client'
 
-import { useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/api'
+import { beginCommand, CommandStorageError } from '@/lib/commands'
 import { Send, FileSpreadsheet, ClipboardList, Check, X, Users, Trophy, PlusCircle, Pencil, Trash2, ChevronDown, ChevronRight, Wallet, Mail } from 'lucide-react'
 import MonthFilter, { type MonthFilterValue } from '@/components/MonthFilter'
 import SeasonFilter from '@/components/SeasonFilter'
@@ -83,10 +84,25 @@ type RefusalsStatsResponse = {
   by_judge?: RefusalsJudgeStat[]
 }
 
+type BroadcastResult = { event_id: string; total: number; ok: number; fail: number; queued: number; unknown: number }
+
 export default function AdminPage() {
+  const request = useRef<Record<string, AbortController>>({})
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const startRequest = useCallback((name: string) => {
+    request.current[name]?.abort()
+    const controller = new AbortController()
+    request.current[name] = controller
+    setErrors((previous) => ({ ...previous, [name]: '' }))
+    return controller.signal
+  }, [])
+  const failed = useCallback((name: string, signal: AbortSignal) => {
+    if (!signal.aborted) setErrors((previous) => ({ ...previous, [name]: 'Не удалось обновить данные. Список может быть устаревшим.' }))
+  }, [])
+
   const [broadcastMsg, setBroadcastMsg] = useState('')
   const [broadcastLoading, setBroadcastLoading] = useState(false)
-  const [broadcastResult, setBroadcastResult] = useState<{ total?: number; ok?: number; fail?: number } | null>(null)
+  const [broadcastResult, setBroadcastResult] = useState<BroadcastResult | null>(null)
 
   const [registrations, setRegistrations] = useState<AdminRegistration[]>([])
   const [regsLoading, setRegsLoading] = useState(false)
@@ -113,6 +129,7 @@ export default function AdminPage() {
     with_amount: number
     without_amount: number
     total_amount: number
+    confirmed_amount: number
     tournaments: Array<{
       payment_id: number
       tournament_name: string
@@ -180,27 +197,28 @@ export default function AdminPage() {
 
   const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null
 
-  const loadRegistrations = () => {
+  const loadRegistrations = useCallback(() => {
     if (!token) return
+    const signal = startRequest('registrations')
     setRegsLoading(true)
     const params = new URLSearchParams()
-    if (regsFilter && regsFilter !== 'pending') params.set('status', regsFilter)
+    if (regsFilter) params.set('status', regsFilter)
     if (regsMonthFilter === 'future') params.set('future_only', 'true')
     else if (regsMonthFilter === 'all') params.set('future_only', 'false')
     else params.set('month', regsMonthFilter)
     if (regsSearch.trim()) params.set('search', regsSearch.trim())
     if (statsSeason) params.set('season', statsSeason)
-    api<AdminRegistration[]>(`/api/v1/admin/registrations?${params}`, { token })
-      .then(setRegistrations)
-      .catch(() => setRegistrations([]))
-      .finally(() => setRegsLoading(false))
+    api<AdminRegistration[]>(`/api/v1/admin/registrations?${params}`, { token, signal })
+      .then((data) => { if (!signal.aborted) setRegistrations(data) })
+      .catch(() => failed('registrations', signal))
+      .finally(() => { if (!signal.aborted) setRegsLoading(false) })
 
-    api<RefusalsStatsResponse>(`/api/v1/admin/registrations/refusals-stats?season=${encodeURIComponent(statsSeason)}`, { token })
-      .then(setRefusalsStats)
-      .catch(() => setRefusalsStats(null))
-  }
+    api<RefusalsStatsResponse>(`/api/v1/admin/registrations/refusals-stats?season=${encodeURIComponent(statsSeason)}`, { token, signal })
+      .then((data) => { if (!signal.aborted) setRefusalsStats(data) })
+      .catch(() => failed('registrations', signal))
+  }, [token, regsFilter, regsMonthFilter, regsSearch, statsSeason, startRequest, failed])
 
-  const loadSeasons = () => {
+  const loadSeasons = useCallback(() => {
     if (!token) return
     api<SeasonOption[]>('/api/v1/admin/seasons', { token })
       .then((items) => {
@@ -214,69 +232,76 @@ export default function AdminPage() {
         }
       })
       .catch(() => {})
-  }
+  }, [token])
 
-  const loadUsers = () => {
+  const loadUsers = useCallback(() => {
     if (!token) return
+    const signal = startRequest('users')
     setUsersLoading(true)
     const params = new URLSearchParams()
     if (usersSearch.trim()) params.set('search', usersSearch.trim())
     params.set('season', statsSeason)
-    api<AdminUser[]>(`/api/v1/admin/users?${params}`, { token })
-      .then(setUsers)
-      .catch(() => setUsers([]))
-      .finally(() => setUsersLoading(false))
-  }
+    api<AdminUser[]>(`/api/v1/admin/users?${params}`, { token, signal })
+      .then((data) => { if (!signal.aborted) setUsers(data) })
+      .catch(() => failed('users', signal))
+      .finally(() => { if (!signal.aborted) setUsersLoading(false) })
+  }, [token, usersSearch, statsSeason, startRequest, failed])
 
-  const loadEarnings = () => {
+  const loadEarnings = useCallback(() => {
     if (!token) return
+    const signal = startRequest('earnings')
     setEarningsLoading(true)
     const params = new URLSearchParams()
     if (earningsSearch.trim()) params.set('search', earningsSearch.trim())
-    api<JudgeEarnings[]>(`/api/v1/admin/earnings?${params}`, { token })
-      .then(setEarnings)
-      .catch(() => setEarnings([]))
-      .finally(() => setEarningsLoading(false))
-  }
+    api<JudgeEarnings[]>(`/api/v1/admin/earnings?${params}`, { token, signal })
+      .then((data) => { if (!signal.aborted) setEarnings(data) })
+      .catch(() => failed('earnings', signal))
+      .finally(() => { if (!signal.aborted) setEarningsLoading(false) })
+  }, [token, earningsSearch, startRequest, failed])
 
-  const loadTournaments = () => {
+  const loadTournaments = useCallback(() => {
     if (!token) return
+    const signal = startRequest('tournaments')
     setTournamentsLoading(true)
     const params = new URLSearchParams()
     if (tournamentsMonthFilter === 'future') params.set('future_only', 'true')
     else if (tournamentsMonthFilter !== 'all') params.set('month', tournamentsMonthFilter)
     if (tournamentsSearch.trim()) params.set('search', tournamentsSearch.trim())
-    api<AdminTournament[]>(`/api/v1/admin/tournaments?${params}`, { token })
-      .then(setTournaments)
-      .catch(() => setTournaments([]))
-      .finally(() => setTournamentsLoading(false))
-  }
+    api<AdminTournament[]>(`/api/v1/admin/tournaments?${params}`, { token, signal })
+      .then((data) => { if (!signal.aborted) setTournaments(data) })
+      .catch(() => failed('tournaments', signal))
+      .finally(() => { if (!signal.aborted) setTournamentsLoading(false) })
+  }, [token, tournamentsMonthFilter, tournamentsSearch, startRequest, failed])
 
   useEffect(() => {
     loadSeasons()
-  }, [token])
+  }, [loadSeasons])
 
   useEffect(() => {
+    const requests = request.current
     const id = setTimeout(loadRegistrations, regsSearch ? 200 : 0)
-    return () => clearTimeout(id)
-  }, [token, regsFilter, regsMonthFilter, regsSearch, statsSeason])
+    return () => { clearTimeout(id); requests.registrations?.abort() }
+  }, [token, regsFilter, regsMonthFilter, regsSearch, statsSeason, loadRegistrations])
 
   useEffect(() => {
+    const requests = request.current
     const id = setTimeout(loadUsers, usersSearch ? 200 : 0)
-    return () => clearTimeout(id)
-  }, [token, usersSearch, statsSeason])
+    return () => { clearTimeout(id); requests.users?.abort() }
+  }, [token, usersSearch, statsSeason, loadUsers])
 
   useEffect(() => {
+    const requests = request.current
     const id = setTimeout(loadTournaments, tournamentsSearch ? 200 : 0)
-    return () => clearTimeout(id)
-  }, [token, tournamentsMonthFilter, tournamentsSearch])
+    return () => { clearTimeout(id); requests.tournaments?.abort() }
+  }, [token, tournamentsMonthFilter, tournamentsSearch, loadTournaments])
 
   useEffect(() => {
     if (activeTab === 'earnings' && token) {
+      const requests = request.current
       const id = setTimeout(loadEarnings, earningsSearch ? 200 : 0)
-      return () => clearTimeout(id)
+      return () => { clearTimeout(id); requests.earnings?.abort() }
     }
-  }, [token, earningsSearch, activeTab])
+  }, [token, earningsSearch, activeTab, loadEarnings])
 
   const handleBroadcast = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -284,17 +309,34 @@ export default function AdminPage() {
     setBroadcastLoading(true)
     setBroadcastResult(null)
     try {
-      const res = await api<{ total: number; ok: number; fail: number }>(
+      const command = await beginCommand('broadcast', broadcastMsg.trim())
+      const res = await api<BroadcastResult>(
         '/api/v1/admin/broadcast',
-        { method: 'POST', body: JSON.stringify({ message: broadcastMsg.trim() }), token }
+        { method: 'POST', body: JSON.stringify({ message: broadcastMsg.trim(), command_id: command.id }), token }
       )
       setBroadcastResult(res)
-    } catch {
-      setBroadcastResult({ total: 0, ok: 0, fail: 0 })
+      setBroadcastMsg('')
+      command.acknowledge()
+    } catch (error) {
+      alert(error instanceof CommandStorageError ? error.message :
+        'Результат не подтверждён. Повторите отправку в этой же вкладке без изменения текста.')
     } finally {
       setBroadcastLoading(false)
     }
   }
+
+  useEffect(() => {
+    if (!token || !broadcastResult?.queued) return
+    const id = setInterval(() => {
+      api<BroadcastResult>(`/api/v1/admin/broadcast/${broadcastResult.event_id}`, { token })
+        .then((data) => {
+          setBroadcastResult((prev) => prev?.event_id === data.event_id ? data : prev)
+          setErrors((prev) => ({ ...prev, broadcast: '' }))
+        })
+        .catch(() => setErrors((prev) => ({ ...prev, broadcast: 'Не удалось проверить статус отправки. Проверка повторится автоматически.' })))
+    }, 5000)
+    return () => clearInterval(id)
+  }, [broadcastResult?.event_id, broadcastResult?.queued, token])
 
   const regsByTournament = useMemo(() => {
     const map = new Map<number, { tournament_name: string; tournament_date: string; tournament_month: string; regs: AdminRegistration[] }>()
@@ -381,7 +423,7 @@ export default function AdminPage() {
 
   const handleExportMonth = async () => {
     if (!exportMonth || !token) return
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8100'
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? ''
     await downloadExport(
       `${apiUrl}/api/v1/admin/exports/month?month=${encodeURIComponent(exportMonth)}`,
       `export_${exportMonth}.xlsx`,
@@ -415,11 +457,13 @@ export default function AdminPage() {
     if (!token || !tournamentForm.name || !tournamentForm.date) return
     setCreateTournamentLoading(true)
     try {
+      const command = await beginCommand('create', JSON.stringify([tournamentForm.name.trim(), tournamentForm.date]))
       await api('/api/v1/admin/tournaments', {
         method: 'POST',
-        body: JSON.stringify(tournamentForm),
+        body: JSON.stringify({ ...tournamentForm, command_id: command.id }),
         token
       })
+      command.acknowledge()
       const name = tournamentForm.name
       setShowCreateTournament(false)
       setTournamentForm({ name: '', date: '', month: getDefaultMonth() })
@@ -464,12 +508,17 @@ export default function AdminPage() {
     if (!token || paymentIds.length === 0) return
     setEarningsRequestLoading(paymentIds[0])
     try {
-      await api('/api/v1/admin/earnings/request', {
+      const result = await api<{ sent: number; delivered?: number; recipients?: number; failed?: number; message?: string }>('/api/v1/admin/earnings/request', {
         method: 'POST',
         body: JSON.stringify({ payment_ids: paymentIds }),
         token
       })
-      showSuccess('Запрос отправлен судье')
+      if (!result.sent) alert(result.message || 'Ни один канал не подтвердил отправку.')
+      else {
+        const message = `Принято к отправке для ${result.delivered} из ${result.recipients}. Отправок по каналам: ${result.sent}.`
+        if (result.failed || result.delivered !== result.recipients) alert(message + ' Есть неподтверждённые отправки.')
+        else showSuccess(message)
+      }
       loadEarnings()
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Ошибка')
@@ -490,7 +539,7 @@ export default function AdminPage() {
       })
       setEditingPaymentId(null)
       setEditingPaymentValue('')
-      showSuccess('Заработок сохранён')
+      showSuccess('Сумма сохранена. Статус оплаты не изменён.')
       loadEarnings()
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Ошибка')
@@ -501,7 +550,7 @@ export default function AdminPage() {
 
   const handleExportYear = async () => {
     if (!exportYear || !token) return
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8100'
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? ''
     await downloadExport(
       `${apiUrl}/api/v1/admin/exports/year?year=${encodeURIComponent(exportYear)}`,
       `export_${exportYear}.xlsx`,
@@ -511,7 +560,7 @@ export default function AdminPage() {
 
   const handleExportSeason = async () => {
     if (!exportSeason || !token) return
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8100'
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? ''
     await downloadExport(
       `${apiUrl}/api/v1/admin/exports/season?season_key=${encodeURIComponent(exportSeason)}`,
       `export_season_${exportSeason}.xlsx`,
@@ -521,7 +570,7 @@ export default function AdminPage() {
 
   const handleExportAll = async () => {
     if (!token) return
-    const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8100'
+    const apiUrl = process.env.NEXT_PUBLIC_API_URL ?? ''
     await downloadExport(
       `${apiUrl}/api/v1/admin/exports/all`,
       'export_all_seasons.xlsx',
@@ -531,6 +580,17 @@ export default function AdminPage() {
 
   return (
     <div className="space-y-8">
+      {activeTab === 'broadcast' && errors.broadcast && <div role="alert">{errors.broadcast}</div>}
+      {activeTab !== 'broadcast' && errors[activeTab] && (
+        <div role="alert" className="rounded-lg bg-amber-50 p-3 text-amber-900">
+          {errors[activeTab]} <button type="button" className="underline" onClick={() => {
+            if (activeTab === 'registrations') loadRegistrations()
+            if (activeTab === 'tournaments') loadTournaments()
+            if (activeTab === 'users') loadUsers()
+            if (activeTab === 'earnings') loadEarnings()
+          }}>Повторить</button>
+        </div>
+      )}
       {successToast && (
         <div
           className="fixed left-1/2 top-4 z-50 -translate-x-1/2 animate-toast-in rounded-xl bg-emerald-500 px-6 py-4 text-white shadow-lg ring-1 ring-black/5"
@@ -631,7 +691,7 @@ export default function AdminPage() {
           </button>
           {broadcastResult && (
             <p className="text-sm text-slate-600">
-              Отправлено: {broadcastResult.ok} из {broadcastResult.total}, ошибок: {broadcastResult.fail}
+              Отправлено: {broadcastResult.ok} из {broadcastResult.total}. В очереди: {broadcastResult.queued}. Ошибок: {broadcastResult.fail}. Требуют сверки: {broadcastResult.unknown}.
             </p>
           )}
         </form>
@@ -915,7 +975,7 @@ export default function AdminPage() {
                       onClick={() => setExpandedEarningsSumIds((p) => { const n = new Set(p); if (n.has(j.user_id)) n.delete(j.user_id); else n.add(j.user_id); return n })}
                       className="rounded-lg bg-emerald-100 px-3 py-1.5 text-sm font-medium text-emerald-800 hover:bg-emerald-200"
                     >
-                      {j.total_amount.toFixed(0)} ₽
+                      Указано {j.total_amount.toLocaleString('ru-RU')} ₽ · подтверждено {j.confirmed_amount.toLocaleString('ru-RU')} ₽
                     </button>
                   </div>
                   {isSumExpanded && monthlyList.length > 0 && (
@@ -940,7 +1000,7 @@ export default function AdminPage() {
                           <div className="pl-8">
                             <p className="font-medium text-slate-800">{t.tournament_name}</p>
                             <p className="text-sm text-slate-500">
-                              {t.tournament_date} · {t.tournament_month}
+                              {t.tournament_date} · {t.tournament_month} · {t.is_paid ? 'Оплата подтверждена' : 'Оплата не подтверждена'}
                             </p>
                           </div>
                           <div className="flex flex-wrap items-center gap-2 pl-8">
@@ -1064,13 +1124,13 @@ export default function AdminPage() {
             </button>
           </div>
         </div>
+        <SeasonFilter value={statsSeason} onChange={setStatsSeason} seasons={seasonOptions} />
         {refusalsStats?.season && (
           <div className="mb-4 rounded-lg border border-rose-200 bg-rose-50/40 p-4">
             <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <h3 className="text-sm font-semibold uppercase tracking-wide text-rose-800">
                 Отказы после одобрения
               </h3>
-              <SeasonFilter value={statsSeason} onChange={setStatsSeason} seasons={seasonOptions} />
             </div>
             <div className="grid grid-cols-1 gap-3 md:grid-cols-4">
               <div className="rounded-lg border border-rose-200 bg-white px-3 py-2">

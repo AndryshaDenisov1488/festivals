@@ -22,6 +22,8 @@ export default function TournamentsPage() {
   const [items, setItems] = useState<Tournament[]>([])
   const [myRegs, setMyRegs] = useState<Record<number, { status: string; registration_id: number }>>({})
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [reload, setReload] = useState(0)
   const [registering, setRegistering] = useState<number | null>(null)
   const [cancelling, setCancelling] = useState<number | null>(null)
   const [monthFilter, setMonthFilter] = useState<MonthFilterValue>('future')
@@ -30,7 +32,10 @@ export default function TournamentsPage() {
   useEffect(() => {
     const token = localStorage.getItem('token')
     if (!token) return
+    const controller = new AbortController()
+    const { signal } = controller
     const load = () => {
+      setLoadError('')
       const params = new URLSearchParams()
       if (monthFilter === 'future') params.set('future_only', 'true')
       else if (monthFilter === 'all') params.set('future_only', 'false')
@@ -38,22 +43,23 @@ export default function TournamentsPage() {
       if (search.trim()) params.set('search', search.trim())
       setLoading(true)
       Promise.all([
-        api<Tournament[]>(`/api/v1/tournaments?${params}`, { token }),
-        api<MyRegistration[]>(`/api/v1/registrations/my?${params}`, { token })
+        api<Tournament[]>(`/api/v1/tournaments?${params}`, { token, signal }),
+        api<MyRegistration[]>(`/api/v1/registrations/my?${params}`, { token, signal })
       ])
         .then(([tours, regs]) => {
+          if (signal.aborted) return
           setItems(tours)
           const map: Record<number, { status: string; registration_id: number }> = {}
           regs.forEach((r) => { map[r.tournament_id] = { status: r.status, registration_id: r.registration_id } })
           setMyRegs(map)
         })
-        .catch(() => setItems([]))
-        .finally(() => setLoading(false))
+        .catch(() => { if (!signal.aborted) setLoadError('Не удалось загрузить данные. Попробуйте ещё раз.') })
+        .finally(() => { if (!signal.aborted) setLoading(false) })
     }
     const id = search ? setTimeout(load, 200) : null
     if (!id) load()
-    return () => { if (id) clearTimeout(id) }
-  }, [monthFilter, search])
+    return () => { controller.abort(); if (id) clearTimeout(id) }
+  }, [monthFilter, search, reload])
 
   const handleRegister = async (tournamentId: number) => {
     const token = localStorage.getItem('token')
@@ -85,11 +91,19 @@ export default function TournamentsPage() {
         delete next[tournamentId]
         return next
       })
-    } catch {
-      alert('Ошибка отмены')
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Ошибка отмены')
     } finally {
       setCancelling(null)
     }
+  }
+
+  if (loadError && !loading) {
+    return (
+      <div role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-900">
+        {loadError} <button type="button" className="min-h-[44px] underline" onClick={() => setReload((n) => n + 1)}>Повторить</button>
+      </div>
+    )
   }
 
   if (loading) {

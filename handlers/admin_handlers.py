@@ -1,13 +1,18 @@
 import logging
+from html import escape
+from secrets import token_hex
 import asyncio
 from datetime import datetime, date
 
 from aiogram import types
 from aiogram.dispatcher import FSMContext
+from sqlalchemy import and_
 from sqlalchemy.exc import SQLAlchemyError
+from services.registrations import Conflict, decide, remove_tournament, serialize_writes
 from sqlalchemy.orm import joinedload
 
 from database import SessionLocal
+from services import delivery
 from models import User, Tournament, Registration, RegistrationStatus, JudgePayment
 from states import (
     AddTournament, EditTournament, SendAllMessages,
@@ -20,7 +25,7 @@ from utils.calendar import build_calendar, prev_month, next_month  # <- твой
 from utils.error_monitor import get_error_monitor
 from utils.action_logger import get_action_logger, ActionType
 from services.payment_rules import is_special_judge
-from utils.date_utils import sort_month_names, SEASON_MONTHS, month_name_to_year_month, get_today
+from utils.date_utils import RUSSIAN_MONTHS, sort_month_names, SEASON_MONTHS, month_name_to_year_month, get_today
 from utils.season import (
     get_active_tournament_date_range,
     get_current_season_key,
@@ -30,88 +35,6 @@ from aiogram.types import InlineKeyboardMarkup, InlineKeyboardButton, ParseMode
 
 logger = logging.getLogger(__name__)
 
-
-# ========== Вспомогательные функции ==========
-async def send_in_batches(bot, users, text: str, *, parse_mode: str = "HTML") -> tuple[int, int]:
-    """Отправляет сообщения активным судьям без последовательной задержки."""
-    active_users = [user for user in users if not getattr(user, "is_blocked", False)]
-    sent = failed = 0
-    batch_size = 25
-    for index in range(0, len(active_users), batch_size):
-        batch = active_users[index:index + batch_size]
-        results = await asyncio.gather(
-            *(bot.send_message(user.user_id, text, parse_mode=parse_mode) for user in batch),
-            return_exceptions=True,
-        )
-        for user, result in zip(batch, results):
-            if isinstance(result, Exception):
-                failed += 1
-                logger.error("Не удалось отправить сообщение user_id=%s: %s", user.user_id, result)
-            else:
-                sent += 1
-        if index + batch_size < len(active_users):
-            await asyncio.sleep(1)
-    return sent, failed
-
-
-async def send_tournament_change_notification(bot, users, old_tournament, new_tournament):
-    """
-    Отправляет детальное уведомление об изменении турнира всем пользователям
-    """
-    changes = []
-    
-    # Проверяем изменения в дате
-    if old_tournament.date != new_tournament.date:
-        old_date_str = old_tournament.date.strftime('%d.%m.%Y')
-        new_date_str = new_tournament.date.strftime('%d.%m.%Y')
-        changes.append(f"📅 <b>Дата:</b> {old_date_str} → {new_date_str}")
-    
-    # Проверяем изменения в названии
-    if old_tournament.name != new_tournament.name:
-        changes.append(f"🏆 <b>Название:</b> {old_tournament.name} → {new_tournament.name}")
-    
-    # Проверяем изменения в месяце
-    if old_tournament.month != new_tournament.month:
-        changes.append(f"📆 <b>Месяц:</b> {old_tournament.month} → {new_tournament.month}")
-    
-    if not changes:
-        return  # Нет изменений
-    
-    # Формируем сообщение
-    message = f"🔄 <b>Турнир изменен</b>\n\n"
-    message += f"🏆 <b>Турнир:</b> {new_tournament.date.strftime('%d.%m.%Y')} {new_tournament.name}\n\n"
-    message += f"📝 <b>Изменения:</b>\n"
-    for change in changes:
-        message += f"• {change}\n"
-    
-    await send_in_batches(bot, users, message)
-
-
-async def notify_tournament_deleted(bot, title: str, month: str, recipients: list[tuple[int, str | None]]):
-    """Фоновая рассылка об удалении турнира (Telegram + email). Не блокирует ответ админу."""
-    text = f"❗️ Турнир «{title}» ({month}) удалён администратором из бота. Турнир отменён."
-    user_ids = [uid for uid, _ in recipients]
-    batch_size = 25
-    for index in range(0, len(user_ids), batch_size):
-        batch = user_ids[index:index + batch_size]
-        results = await asyncio.gather(
-            *(bot.send_message(uid, text) for uid in batch),
-            return_exceptions=True,
-        )
-        for uid, result in zip(batch, results):
-            if isinstance(result, Exception):
-                logger.error("Failed to notify user %s about tournament deletion: %s", uid, result)
-        if index + batch_size < len(user_ids):
-            await asyncio.sleep(1)
-
-    from api.email_service import send_tournament_deleted_email
-    for uid, email in recipients:
-        if not email:
-            continue
-        try:
-            await asyncio.to_thread(send_tournament_deleted_email, email, title, month)
-        except Exception as e:
-            logger.exception("Ошибка email об удалении турнира для %s (user %s): %s", email, uid, e)
 
 
 # ========== /admin — Главное меню для админа ==========
@@ -303,11 +226,7 @@ async def calendar_callbacks(callback_query: types.CallbackQuery, state: FSMCont
                 from states import EditTournament
                 await EditTournament.waiting_for_new_name.set()
             else:
-                await state.update_data(date=picked)
-                await callback_query.message.edit_text(
-                    f"📅 Дата выбрана: <b>{picked.strftime('%d.%m.%Y')}</b>",
-                    parse_mode=ParseMode.HTML
-                )
+                return await callback_query.answer("Календарь устарел. Откройте меню заново.", show_alert=True)
             
             return await callback_query.answer("Дата выбрана")
         except (ValueError, IndexError) as e:
@@ -317,25 +236,12 @@ async def calendar_callbacks(callback_query: types.CallbackQuery, state: FSMCont
             logger.exception(f"cal_pick failed: {data}, error: {e}")
             return await callback_query.answer("⚠️ Ошибка при выборе даты", show_alert=True)
 
-    # Выбор дня — СТАРЫЙ формат (на всякий случай)
     if data.startswith("cal_day_"):
-        try:
-            _, _, y, m, d = data.split("_")
-            picked = date(int(y), int(m), int(d))
-            await state.update_data(date=picked)
-            await callback_query.message.edit_text(
-                f"📅 Дата выбрана: <b>{picked.strftime('%d.%m.%Y')}</b>\n\n"
-                f"🏆 Введите название турнира:",
-                parse_mode=ParseMode.HTML
-            )
-            from states import AddTournament
-            await AddTournament.waiting_for_name.set()
-            return await callback_query.answer("Дата выбрана")
-        except Exception:
-            logger.exception("cal_day failed")
-            return await callback_query.answer("⚠️ Ошибка при выборе даты", show_alert=True)
+        return await callback_query.answer("Старый календарь. Откройте меню заново.", show_alert=True)
 
     if data == "cal_cancel":
+        if await state.get_state() in ("AddTournament:waiting_for_date", "EditTournament:waiting_for_new_date"):
+            await state.finish()
         await callback_query.message.edit_text("Окей, отменил выбор даты.")
         return await callback_query.answer("Отменено")
 
@@ -357,34 +263,21 @@ async def process_add_tournament_name(message: types.Message, state: FSMContext)
     session = SessionLocal()
     data = await state.get_data()
     try:
-        tournament = Tournament(
-            month=data['month'],
-            date=data['date'],
-            name=name
-        )
-        session.add(tournament)
-        session.commit()
-
-        # Создаем записи об оплате для всех утвержденных судей (если есть)
-        from services.payment_system import get_payment_system
-        payment_system = get_payment_system(message.bot)
-        await payment_system.create_payment_records(tournament.tournament_id)
-
-        formatted = f"{tournament.date.strftime('%d.%m.%Y')} {tournament.name}"
+        try:
+            key = delivery.command_key("bot-new", message.from_user.id, str(message.message_id))
+            delivery.create_event(session, name, data["date"], key, email=False)
+            session.commit()
+        except Conflict as exc:
+            await message.answer(str(exc))
+            return
+        formatted = f"{data['date']:%d.%m.%Y} {name}"
+        month = RUSSIAN_MONTHS[data["date"].month - 1]
         from utils.menu_manager import get_menu_manager
         menu_manager = get_menu_manager()
         await menu_manager.return_to_menu(
             message, state,
-            f"✅ Турнир <b>{formatted}</b> добавлен в <b>{tournament.month}</b>.",
+            f"✅ Турнир <b>{formatted}</b> добавлен в <b>{month}</b>.",
             ActionType.ADMIN_ADD_TOURNAMENT
-        )
-
-        # Уведомим всех пользователей
-        referees = session.query(User).filter(User.is_blocked == False).all()
-        await send_in_batches(
-            message.bot,
-            referees,
-            f"🆕 Добавлен турнир <b>{formatted}</b> в <b>{tournament.month}</b>.",
         )
 
     except SQLAlchemyError as e:
@@ -579,19 +472,16 @@ async def process_edit_tournament_new_name(message: types.Message, state: FSMCon
     session = SessionLocal()
     data = await state.get_data()
     try:
+        serialize_writes(session)
         tournament = session.query(Tournament).filter(Tournament.tournament_id == data['tournament_id']).first()
         if tournament:
-            # Сохраняем старые данные для сравнения
-            old_tournament = Tournament(
-                tournament_id=tournament.tournament_id,
-                month=tournament.month,
-                date=tournament.date,
-                name=tournament.name
-            )
-            
+            old = (tournament.name, tournament.date, tournament.month)
             # Обновляем турнир
             tournament.date = data['new_date']
+            tournament.month = RUSSIAN_MONTHS[tournament.date.month - 1]
             tournament.name = name
+            key = delivery.command_key("bot-change", message.from_user.id, str(message.message_id))
+            delivery.queue_changes(session, key, tournament, old, email=False)
             session.commit()
 
             updated = f"{tournament.date.strftime('%d.%m.%Y')} {tournament.name}"
@@ -603,9 +493,6 @@ async def process_edit_tournament_new_name(message: types.Message, state: FSMCon
                 ActionType.ADMIN_EDIT_TOURNAMENT
             )
             
-            # Отправляем детальные уведомления всем пользователям
-            users = session.query(User).filter(User.is_blocked == False).all()
-            await send_tournament_change_notification(message.bot, users, old_tournament, tournament)
         else:
             await message.answer("❌ Турнир не найден.")
     except SQLAlchemyError as e:
@@ -817,25 +704,41 @@ async def process_delete_month(cb: types.CallbackQuery, state: FSMContext):
 
 
 async def process_delete_tournament(cb: types.CallbackQuery, state: FSMContext):
+    if cb.from_user.id not in ADMIN_IDS:
+        await cb.answer("Требуются права администратора.", show_alert=True)
+        return
     tourn_id = int(cb.data.split('_')[-1])
-    await state.update_data(tournament_id=tourn_id)
+    with SessionLocal() as db:
+        tournament = db.get(Tournament, tourn_id)
+        if not tournament:
+            await cb.answer("Турнир недоступен. Обновите список.", show_alert=True)
+            return
+        title = f"{tournament.date:%d.%m.%Y} {tournament.name}"
+    step = token_hex(8)
+    await state.set_data({"tournament_id": tourn_id, "delete_step": step, "title": title})
     kb = InlineKeyboardMarkup(row_width=2)
     kb.add(
-        InlineKeyboardButton("✅ Да, удалить", callback_data='delete_confirm_yes'),
-        InlineKeyboardButton("❌ Отмена", callback_data='delete_confirm_no')
+        InlineKeyboardButton("✅ Да, удалить", callback_data=f"delete_confirm_yes_{tourn_id}_{step}"),
+        InlineKeyboardButton("❌ Отмена", callback_data=f"delete_confirm_no_{tourn_id}_{step}")
     )
-    await cb.message.edit_text("⚠️ Вы уверены, что хотите удалить этот турнир?", reply_markup=kb)
+    await cb.message.edit_text(f"⚠️ Удалить турнир «{escape(title)}»?", reply_markup=kb)
     await DeleteTournament.waiting_for_confirmation.set()
     await cb.answer()
 
 
 async def process_delete_confirm(cb: types.CallbackQuery, state: FSMContext):
-    choice = cb.data.split('_')[-1]
     data = await state.get_data()
+    tid, step = data.get("tournament_id"), data.get("delete_step")
+    if (cb.from_user.id not in ADMIN_IDS or not tid or not step or
+            cb.data not in {f"delete_confirm_{answer}_{tid}_{step}" for answer in ("yes", "no")}):
+        await cb.answer("Подтверждение устарело. Откройте актуальную карточку.", show_alert=True)
+        return
+    choice = cb.data.split("_")[2]
 
     if choice == 'yes':
         session = SessionLocal()
         try:
+            serialize_writes(session)
             t = session.query(Tournament).get(data['tournament_id'])
             if not t:
                 await cb.message.edit_text("❌ Турнир не найден.", reply_markup=None)
@@ -849,33 +752,19 @@ async def process_delete_confirm(cb: types.CallbackQuery, state: FSMContext):
                 await cb.answer()
                 return
             title = f"{t.date.strftime('%d.%m.%Y')} {t.name}"
-            month = data.get('month', '')
+            if title != data.get("title"):
+                session.rollback()
+                await cb.answer("Турнир изменился. Откройте список заново.", show_alert=True)
+                await state.finish()
+                return
+            month = t.month
             tournament_id = t.tournament_id
             
-            # Удаляем связанные данные в правильном порядке
-            from models import Registration, JudgePayment
-            
             try:
-                # 1. Удаляем записи об оплате
-                payments_deleted = session.query(JudgePayment).filter(
-                    JudgePayment.tournament_id == tournament_id
-                ).delete(synchronize_session=False)
-                
-                # 2. Удаляем регистрации
-                registrations_deleted = session.query(Registration).filter(
-                    Registration.tournament_id == tournament_id
-                ).delete(synchronize_session=False)
-                
-                # 3. Удаляем сам турнир
-                session.delete(t)
+                remove_tournament(session, t)
+                delivery.enqueue(session, f"deleted:{tournament_id}", delivery.deleted_payload(title, month))
                 session.commit()
-                
-                logger.info(f"Удален турнир {tournament_id}: платежей={payments_deleted}, регистраций={registrations_deleted}")
-
-                recipients = [
-                    (u.user_id, u.email)
-                    for u in session.query(User).filter(User.is_blocked == False).all()
-                ]
+                logger.info("Удален турнир %s", tournament_id)
 
                 # Логируем действие
                 action_logger = get_action_logger()
@@ -891,33 +780,17 @@ async def process_delete_confirm(cb: types.CallbackQuery, state: FSMContext):
                 await state.finish()
                 await cb.answer()
 
-                bot = cb.bot
-                task = asyncio.create_task(
-                    notify_tournament_deleted(bot, title, month, recipients),
-                    name=f"notify-tournament-deleted-{tournament_id}",
-                )
-
-                def _log_notify_task_error(t: asyncio.Task) -> None:
-                    try:
-                        exc = t.exception()
-                    except asyncio.CancelledError:
-                        return
-                    if exc:
-                        logger.exception(
-                            "Фоновая рассылка об удалении турнира %s упала: %s",
-                            tournament_id,
-                            exc,
-                        )
-
-                task.add_done_callback(_log_notify_task_error)
                 return
-                
+
+            except Conflict as exc:
+                session.rollback()
+                await cb.message.edit_text(str(exc), reply_markup=None)
             except SQLAlchemyError as e:
                 session.rollback()
                 logger.exception(f"Ошибка БД при удалении турнира {tournament_id}: {e}")
                 await cb.message.edit_text(
                     f"❌ Ошибка при удалении турнира «{title}». "
-                    f"Попробуйте позже или используйте скрипт delete_tournament_force.py",
+                    f"Попробуйте позже.",
                     reply_markup=None
                 )
                 # Отправляем ошибку в мониторинг
@@ -933,7 +806,7 @@ async def process_delete_confirm(cb: types.CallbackQuery, state: FSMContext):
                 logger.exception(f"Неожиданная ошибка при удалении турнира {tournament_id}: {e}")
                 await cb.message.edit_text(
                     f"❌ Произошла неожиданная ошибка при удалении турнира «{title}». "
-                    f"Попробуйте позже или используйте скрипт delete_tournament_force.py",
+                    f"Попробуйте позже.",
                     reply_markup=None
                 )
         finally:
@@ -968,13 +841,13 @@ async def process_sendall_message(message: types.Message, state: FSMContext):
 
     session = SessionLocal()
     try:
-        users = session.query(User).filter(User.is_blocked == False).all()
-        total = len(users)
-        ok, fail = await send_in_batches(message.bot, users, admin_message)
-
-        await message.answer(
-            f"✅ Сообщение отправлено.\nВсего: {total}\nУспешно: {ok}\nНе удалось: {fail}"
-        )
+        key = delivery.command_key("bot-broadcast", message.from_user.id, str(message.message_id))
+        serialize_writes(session)
+        delivery.enqueue(session, key, {"text": admin_message})
+        session.commit()
+        counts = delivery.counts(session, key)
+        await message.answer(f"Рассылка принята. Всего адресатов: {sum(counts.values())}. "
+                             "Текущий результат можно посмотреть на дашборде.")
     except SQLAlchemyError:
         logger.exception("DB error in process_sendall_message")
         await message.answer("❌ Произошла ошибка при рассылке.")
@@ -1080,103 +953,47 @@ async def process_review_tournament(callback_query: types.CallbackQuery):
         await callback_query.answer()
 
 
-async def process_approve_registration(callback_query: types.CallbackQuery):
+async def _review_registration(callback_query: types.CallbackQuery, target: str):
+    if callback_query.from_user.id not in ADMIN_IDS:
+        await callback_query.answer("Требуются права администратора.", show_alert=True)
+        return
     registration_id = int(callback_query.data.split('_')[-1])
-    session = SessionLocal()
     try:
-        registration = session.query(Registration).options(
-            joinedload(Registration.tournament),
-            joinedload(Registration.user)
-        ).get(registration_id)
-        if not registration:
-            await callback_query.answer("Заявка не найдена или уже обработана.", show_alert=True)
-            return
-
-        approved_count = session.query(Registration).filter(
-            Registration.tournament_id == registration.tournament_id,
-            Registration.status == RegistrationStatus.APPROVED
-        ).count()
-        if approved_count >= MAX_JUDGES_PER_TOURNAMENT:
-            await callback_query.answer("Достигнуто максимальное количество судей (15).", show_alert=True)
-            return
-
-        if registration.status == RegistrationStatus.PENDING:
-            registration.status = RegistrationStatus.APPROVED
-            session.commit()
-
-            # Создаем запись об оплате для утвержденного судьи
-            from services.payment_system import get_payment_system
-            payment_system = get_payment_system(callback_query.bot)
-            await payment_system.create_payment_records(registration.tournament_id)
-
-            u = registration.user
-            t = registration.tournament
-            await callback_query.answer("Заявка утверждена.")
-            if not u.is_blocked:
-                await callback_query.message.bot.send_message(
-                    u.user_id,
-                    f"✅ Вы утверждены для судейства турнира <b>{t.date.strftime('%d.%m.%Y')} {t.name}</b>!",
-                    parse_mode=ParseMode.HTML
-                )
-            if u.email and not u.is_blocked:
-                try:
-                    from api.email_service import send_registration_approved_email
-                    await asyncio.to_thread(send_registration_approved_email, u.email, t.name, t.date.strftime('%d.%m.%Y'))
-                    logger.info("Email approve отправлен на %s", u.email)
-                except Exception as e:
-                    logger.exception("Ошибка email approve: %s", e)
-            else:
-                logger.info("Email approve пропущен: у судьи user_id=%s нет email", u.user_id)
-        else:
-            await callback_query.answer("Заявка уже обработана.", show_alert=True)
+        with SessionLocal() as db:
+            result = decide(db, registration_id, RegistrationStatus.PENDING,
+                            target, MAX_JUDGES_PER_TOURNAMENT)
+            db.commit()
+    except Conflict as exc:
+        await callback_query.answer(str(exc), show_alert=True)
+        return
     except SQLAlchemyError:
-        logger.exception("DB error in process_approve_registration")
-        await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
-    finally:
-        session.close()
+        logger.exception("Ошибка сохранения решения")
+        await callback_query.answer("Ошибка сохранения. Повторите попытку.", show_alert=True)
+        return
+    approved = target == RegistrationStatus.APPROVED
+    if not result.blocked:
+        notice = (f"✅ Вы утверждены для судейства турнира {result.tournament}!" if approved
+                  else f"❌ Ваша заявка на судейство турнира {result.tournament} отклонена.")
+        try:
+            await callback_query.bot.send_message(result.uid, notice, parse_mode=None)
+        except Exception:
+            logger.warning("Решение сохранено, доставка в Telegram не подтверждена.")
+        if result.email:
+            from api.email_service import send_registration_approved_email, send_registration_rejected_email
+            send = send_registration_approved_email if approved else send_registration_rejected_email
+            try:
+                await asyncio.to_thread(send, result.email, result.name, result.day)
+            except Exception:
+                logger.warning("Решение сохранено, доставка письма не подтверждена.")
+    await callback_query.answer("Заявка утверждена." if approved else "Заявка отклонена.")
+
+
+async def process_approve_registration(callback_query: types.CallbackQuery):
+    await _review_registration(callback_query, RegistrationStatus.APPROVED)
 
 
 async def process_reject_registration(callback_query: types.CallbackQuery):
-    registration_id = int(callback_query.data.split('_')[-1])
-    session = SessionLocal()
-    try:
-        registration = session.query(Registration).options(
-            joinedload(Registration.tournament),
-            joinedload(Registration.user)
-        ).get(registration_id)
-        if not registration:
-            await callback_query.answer("Заявка не найдена или уже обработана.", show_alert=True)
-            return
-
-        if registration.status == RegistrationStatus.PENDING:
-            registration.status = RegistrationStatus.REJECTED
-            session.commit()
-
-            u = registration.user
-            t = registration.tournament
-            await callback_query.answer("Заявка отклонена.")
-            if not u.is_blocked:
-                await callback_query.message.bot.send_message(
-                    u.user_id,
-                    f"❌ Ваша заявка на судейство турнира <b>{t.date.strftime('%d.%m.%Y')} {t.name}</b> отклонена.",
-                    parse_mode=ParseMode.HTML
-                )
-            if u.email and not u.is_blocked:
-                try:
-                    from api.email_service import send_registration_rejected_email
-                    await asyncio.to_thread(send_registration_rejected_email, u.email, t.name, t.date.strftime('%d.%m.%Y'))
-                    logger.info("Email reject отправлен на %s", u.email)
-                except Exception as e:
-                    logger.exception("Ошибка email reject: %s", e)
-            else:
-                logger.info("Email reject пропущен: у судьи user_id=%s нет email", u.user_id)
-        else:
-            await callback_query.answer("Заявка уже обработана.", show_alert=True)
-    except SQLAlchemyError:
-        logger.exception("DB error in process_reject_registration")
-        await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
-    finally:
-        session.close()
+    await _review_registration(callback_query, RegistrationStatus.REJECTED)
 
 
 # ========== Заработок судей ==========
@@ -1307,8 +1124,12 @@ async def admin_earnings_seasonal(callback_query: types.CallbackQuery):
     await callback_query.answer()
 
 # ========== Ручной ввод заработка ==========
-async def admin_manual_payment(callback_query: types.CallbackQuery):
+async def admin_manual_payment(callback_query: types.CallbackQuery, state: FSMContext):
     """Меню для ручного ввода заработка судьи"""
+    if callback_query.from_user.id not in ADMIN_IDS:
+        await callback_query.answer("Требуются права администратора.", show_alert=True)
+        return
+    await state.finish()
     session = SessionLocal()
     try:
         # Получаем список судей с неоплаченными записями
@@ -1361,6 +1182,9 @@ async def admin_manual_payment(callback_query: types.CallbackQuery):
 
 async def process_manual_payment_judge(callback_query: types.CallbackQuery, state: FSMContext):
     """Обработка выбора судьи для ручного ввода заработка"""
+    if callback_query.from_user.id not in ADMIN_IDS:
+        await callback_query.answer("Требуются права администратора.", show_alert=True)
+        return
     user_id = int(callback_query.data.split('_')[-1])
     session = SessionLocal()
     try:
@@ -1402,7 +1226,7 @@ async def process_manual_payment_judge(callback_query: types.CallbackQuery, stat
             reply_markup=keyboard
         )
         
-        await state.update_data(judge_user_id=user_id)
+        await state.set_data({"judge_user_id": user_id})
         await ManualPaymentInput.waiting_for_tournament_selection.set()
         await callback_query.answer()
     except Exception as e:
@@ -1422,7 +1246,7 @@ async def process_manual_payment_tournament(callback_query: types.CallbackQuery,
             joinedload(JudgePayment.tournament)
         ).filter(JudgePayment.payment_id == payment_id).first()
         
-        if not payment:
+        if not payment or payment.user_id != (await state.get_data()).get('judge_user_id'):
             await callback_query.message.answer("❌ Запись об оплате не найдена.")
             await callback_query.answer()
             return
@@ -1433,9 +1257,9 @@ async def process_manual_payment_tournament(callback_query: types.CallbackQuery,
             return
         
         # Специальная проверка для Лизочки Марковой
-        is_special_judge = is_special_judge(payment.user_id)
+        special = is_special_judge(payment.user_id)
         
-        if is_special_judge:
+        if special:
             message_text = (
                 f"💰 <b>Ручной ввод заработка</b>\n\n"
                 f"Судья: <b>{payment.user.first_name} {payment.user.last_name}</b>\n"
@@ -1452,9 +1276,11 @@ async def process_manual_payment_tournament(callback_query: types.CallbackQuery,
                 f"Введите сумму заработка (стандартная: 5000 руб.):"
             )
         
-        await callback_query.message.answer(message_text, parse_mode=ParseMode.HTML)
-        
-        await state.update_data(payment_id=payment_id, is_special_judge=is_special_judge)
+        await callback_query.message.answer(
+            message_text + "\nПосле ввода допустимой суммы выплата будет отмечена как подтверждённая.",
+            parse_mode=ParseMode.HTML,
+        )
+        await state.set_data({"payment_id": payment_id, "is_special_judge": special})
         await ManualPaymentInput.waiting_for_amount.set()
         await callback_query.answer()
     except Exception as e:
@@ -1465,13 +1291,16 @@ async def process_manual_payment_tournament(callback_query: types.CallbackQuery,
         session.close()
 
 async def process_manual_payment_amount(message: types.Message, state: FSMContext):
-    """Admin enters a payment amount for a judge."""
+    """Администратор фиксирует фактическую выплату."""
+    if message.from_user.id not in ADMIN_IDS:
+        await state.finish()
+        return
     try:
-        from services.payment_rules import parse_amount_message, check_payment_amount, rejection_text
+        from services.payment_rules import check_payment_amount, parse_payment_reply, pending_confirmation, rejection_text
         from services.payment_system import get_payment_system
 
         data = await state.get_data()
-        amount, confirmed, err = parse_amount_message(message.text, data.get("pending_amount"))
+        amount, confirmed, err = parse_payment_reply(message.text, data)
         if err:
             await message.answer(err)
             return
@@ -1493,9 +1322,8 @@ async def process_manual_payment_amount(message: types.Message, state: FSMContex
                 return
             code = check_payment_amount(payment.user_id, amount, confirmed)
             if code != "ok":
+                await state.update_data(pending_amount=pending_confirmation(payment_id, amount, code))
                 await message.answer(rejection_text(code, amount))
-                if code == "non_standard":
-                    await state.update_data(pending_amount=amount)
                 return
             judge_name = "%s %s" % (payment.user.first_name, payment.user.last_name)
             tournament_name = payment.tournament.name

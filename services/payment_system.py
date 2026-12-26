@@ -4,19 +4,17 @@
 """
 
 import logging
-import asyncio
 import random
 from html import escape
 from datetime import datetime, time, timezone
-from typing import List, Optional
-from sqlalchemy.orm import Session, joinedload
+from typing import Optional
+from sqlalchemy.orm import joinedload
 from sqlalchemy import and_, func
-from sqlalchemy.exc import DatabaseError
-import sqlite3
 import pytz
 
 from models import JudgePayment, User, Tournament, Registration, RegistrationStatus
 from database import SessionLocal
+from services.registrations import has_financial_history, next_id, serialize_writes
 from utils.action_logger import get_action_logger, ActionType
 
 logger = logging.getLogger(__name__)
@@ -121,6 +119,7 @@ class PaymentSystem:
         session = SessionLocal()
         
         try:
+            serialize_writes(session)
             # Получаем турнир
             tournament = session.query(Tournament).filter(Tournament.tournament_id == tournament_id).first()
             if not tournament:
@@ -152,6 +151,7 @@ class PaymentSystem:
                 
                 if not existing_payment:
                     payment = JudgePayment(
+                        payment_id=next_id(session, JudgePayment.payment_id),
                         user_id=registration.user_id,
                         tournament_id=tournament_id,
                         is_paid=False,
@@ -177,7 +177,7 @@ class PaymentSystem:
                     )
                 ).first()
                 
-                if not registration:
+                if not registration and not has_financial_history(payment):
                     # Регистрация не существует или не утверждена - удаляем запись об оплате
                     session.delete(payment)
                     deleted_count += 1
@@ -222,6 +222,7 @@ class PaymentSystem:
         }
         
         try:
+            serialize_writes(session)
             # Находим турниры, которые проходят сегодня (используем MSK timezone)
             msk_tz = pytz.timezone('Europe/Moscow')
             today = datetime.now(msk_tz).date()
@@ -256,6 +257,7 @@ class PaymentSystem:
                     
                     if not existing_payment:
                         payment = JudgePayment(
+                            payment_id=next_id(session, JudgePayment.payment_id),
                             user_id=registration.user_id,
                             tournament_id=tournament.tournament_id,
                             is_paid=False,
@@ -282,7 +284,7 @@ class PaymentSystem:
                         )
                     ).first()
                     
-                    if not registration:
+                    if not registration and not has_financial_history(payment):
                         session.delete(payment)
                         result['deleted'] += 1
                         logger.info(
@@ -316,85 +318,44 @@ class PaymentSystem:
         # должны получить запись об оплате до первого напоминания.
         await self.sync_payment_records_for_today()
         
-        session = SessionLocal()
-        reminders_sent = 0
-        
-        try:
-            msk_tz = self._msk_timezone()
-            today = datetime.now(msk_tz).date()
-            unpaid_payments = session.query(JudgePayment).join(Tournament).join(
+        from services import delivery
+        with SessionLocal() as db:
+            serialize_writes(db)
+            now = datetime.now(self._msk_timezone())
+            rows = db.query(JudgePayment).join(Tournament).join(
                 User, User.user_id == JudgePayment.user_id
-            ).filter(
-                and_(
-                    Tournament.date <= today,
-                    JudgePayment.is_paid == False,
-                    User.is_blocked == False,
-                )
-            ).all()
-            
-            for payment in unpaid_payments:
-                # ВАЖНО: Проверяем, что регистрация все еще существует и имеет статус APPROVED
-                # Это предотвращает отправку напоминаний судьям, которые отменили запись
-                registration = session.query(Registration).filter(
-                    and_(
-                        Registration.user_id == payment.user_id,
-                        Registration.tournament_id == payment.tournament_id,
-                        Registration.status == RegistrationStatus.APPROVED
-                    )
-                ).first()
-                
-                if not registration:
-                    # Регистрация не существует или не утверждена - пропускаем это напоминание
-                    logger.warning(
-                        f"Пропущено напоминание для payment_id={payment.payment_id}: "
-                        f"регистрация не найдена или не утверждена (user_id={payment.user_id}, tournament_id={payment.tournament_id})"
-                    )
+            ).join(Registration, and_(
+                Registration.user_id == JudgePayment.user_id,
+                Registration.tournament_id == JudgePayment.tournament_id,
+                Registration.status == RegistrationStatus.APPROVED,
+            )).filter(
+                Tournament.date <= now.date(), JudgePayment.is_paid.is_(False),
+                User.is_blocked.is_(False),
+            ).options(joinedload(JudgePayment.user), joinedload(JudgePayment.tournament)).all()
+            queued = 0
+            for payment in rows:
+                due, _, action = self._should_send_judge_payment_reminder(payment, now)
+                if not due:
                     continue
-                try:
-                    should_send, reason, action = self._should_send_judge_payment_reminder(payment, datetime.now(msk_tz))
-                    if not should_send:
-                        logger.info(
-                            f"Пропущено напоминание для payment_id={payment.payment_id}: {reason}"
-                        )
-                        continue
+                last = self._latest_payment_prompt_at(payment)
+                key = f"question:{payment.payment_id}:{last.isoformat() if last else 'first'}:{action}"
+                if db.get(delivery.Batch, key):
+                    continue
+                ignored = action == PAYMENT_REMINDER_ACTION_IGNORED
+                payload = {
+                    "text": self._payment_message(payment, ignored),
+                    "payment_id": payment.payment_id, "ignored": ignored,
+                    "mail": None if ignored else [
+                        "payment", payment.user.first_name, payment.tournament.name,
+                        f"{payment.tournament.date:%d.%m.%Y}", payment.reminder_sent,
+                    ],
+                }
+                delivery.enqueue(db, key, payload, [(payment.user_id, payment.user.email)])
+                queued += 1
+            db.commit()
+            return queued
 
-                    logger.info(
-                        f"Отправляем напоминание для payment_id={payment.payment_id}: {reason}"
-                    )
-                    if should_send:
-                        # Отправляем напоминание судье
-                        await self._send_payment_reminder(
-                            payment,
-                            is_ignore_followup=(action == PAYMENT_REMINDER_ACTION_IGNORED),
-                        )
-                        
-                        # Отмечаем, что напоминание отправлено (используем UTC)
-                        payment.reminder_sent = True
-                        if action == PAYMENT_REMINDER_ACTION_IGNORED:
-                            payment.last_ignore_reminder_date = datetime.now(timezone.utc)
-                        else:
-                            payment.reminder_date = datetime.now(timezone.utc)
-                            payment.last_ignore_reminder_date = None
-                        reminders_sent += 1
-                        
-                except Exception as e:
-                    logger.error(f"Ошибка при отправке напоминания судье {payment.user_id}: {e}")
-            
-            session.commit()
-            logger.info(f"Отправлено {reminders_sent} напоминаний об оплате")
-            
-        except Exception as e:
-            logger.error(f"Ошибка при отправке напоминаний: {e}")
-            session.rollback()
-        finally:
-            session.close()
-        
-        return reminders_sent
-    
-    async def _send_payment_reminder(self, payment: JudgePayment, is_ignore_followup: bool = False):
-        """Отправляет напоминание об оплате конкретному судье"""
-        from keyboards import payment_reminder_keyboard
-        
+    def _payment_message(self, payment: JudgePayment, is_ignore_followup: bool):
         now_msk = datetime.now(self._msk_timezone())
         days_since_tournament = (now_msk.date() - payment.tournament.date).days
 
@@ -426,26 +387,8 @@ class PaymentSystem:
                 f"<i>Пожалуйста, ответьте, чтобы мы могли отследить оплату!</i>"
             )
         
-        await self.bot.send_message(
-            chat_id=payment.user.user_id,
-            text=message,
-            reply_markup=payment_reminder_keyboard(payment.payment_id),
-            parse_mode='HTML'
-        )
-        if payment.user.email and not is_ignore_followup:
-            try:
-                from api.email_service import send_payment_reminder_email
-                await asyncio.to_thread(
-                    send_payment_reminder_email,
-                    payment.user.email,
-                    payment.user.first_name,
-                    payment.tournament.name,
-                    payment.tournament.date.strftime('%d.%m.%Y'),
-                    is_repeat=payment.reminder_sent,
-                )
-            except Exception as e:
-                logger.exception("Ошибка отправки email напоминания об оплате: %s", e)
-    
+        return message
+
     async def handle_payment_confirmation(self, payment_id: int, is_paid: bool, amount: Optional[float] = None, expected_user_id: Optional[int] = None):
         """Фиксируем ответ до запросов в Telegram. Повторный ответ не меняет оплаченную запись."""
         try:
@@ -467,6 +410,16 @@ class PaymentSystem:
                         return False
                     changes.update(is_paid=True, payment_date=now, amount=amount)
                 else:
+                    # Одна реакция «нет» на каждый ещё не отвеченный вопрос.
+                    previous = query.first()
+                    if not previous:
+                        return False
+                    if (previous.last_payment_response_status == "unpaid"
+                            and not self._has_unanswered_payment_prompt(previous)):
+                        return True
+                    query = query.filter(
+                        JudgePayment.last_payment_response_date == previous.last_payment_response_date
+                    )
                     changes.update(reminder_sent=True, reminder_date=now)
 
                 if query.update(changes, synchronize_session=False) != 1:
@@ -642,27 +595,9 @@ class PaymentSystem:
                 'monthly_earnings': monthly_earnings
             }
             
-        except (DatabaseError, sqlite3.DatabaseError) as e:
-            error_msg = str(e)
-            if "malformed" in error_msg.lower():
-                logger.critical(f"База данных повреждена при получении заработка судьи {user_id}: {e}")
-                logger.critical("ТРЕБУЕТСЯ ВОССТАНОВЛЕНИЕ БАЗЫ ДАННЫХ! Запустите: python repair_database.py")
-            else:
-                logger.error(f"Ошибка базы данных при получении заработка судьи {user_id}: {e}")
-            return {
-                'total_tournaments': 0,
-                'total_amount': 0,
-                'tournament_earnings': [],
-                'monthly_earnings': []
-            }
-        except Exception as e:
-            logger.error(f"Ошибка при получении заработка судьи {user_id}: {e}")
-            return {
-                'total_tournaments': 0,
-                'total_amount': 0,
-                'tournament_earnings': [],
-                'monthly_earnings': []
-            }
+        except Exception:
+            logger.exception("Не удалось получить сводку заработка")
+            raise
         finally:
             session.close()
 

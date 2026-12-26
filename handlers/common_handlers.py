@@ -7,7 +7,7 @@ from models import User
 from sqlalchemy.exc import SQLAlchemyError, IntegrityError
 from states import RegisterReferee
 from keyboards import main_menu
-from config import ADMIN_IDS, CHANNEL_ID
+from config import CHANNEL_ID
 from services.user_notifications import notify_new_user
 from aiogram.types import ParseMode
 
@@ -21,6 +21,9 @@ async def cmd_start(message: types.Message, state: FSMContext):
     """
     Обработчик команды /start
     """
+    from utils.fsm_guard import get_fsm_guard
+    get_fsm_guard().end_session(message.from_user.id)
+    await state.finish()
     session = SessionLocal()
     try:
         user = session.query(User).filter(User.user_id == message.from_user.id).first()

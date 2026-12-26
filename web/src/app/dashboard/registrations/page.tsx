@@ -21,29 +21,27 @@ const statusLabels: Record<string, string> = {
 export default function RegistrationsPage() {
   const searchParams = useSearchParams()
   const statusFromUrl = searchParams.get('status') as 'pending' | 'approved' | 'rejected' | null
+  return <RegistrationsList key={statusFromUrl || ''} statusFromUrl={statusFromUrl} />
+}
+
+function RegistrationsList({ statusFromUrl }: { statusFromUrl: 'pending' | 'approved' | 'rejected' | null }) {
   const [items, setItems] = useState<Registration[]>([])
   const [loading, setLoading] = useState(true)
-  const [monthFilter, setMonthFilter] = useState<MonthFilterValue>('future')
+  const [loadError, setLoadError] = useState('')
+  const [reload, setReload] = useState(0)
+  const [monthFilter, setMonthFilter] = useState<MonthFilterValue>(statusFromUrl === 'rejected' ? 'all' : 'future')
   const [statusFilter, setStatusFilter] = useState<'pending' | 'approved' | 'rejected' | ''>(
     statusFromUrl && ['pending', 'approved', 'rejected'].includes(statusFromUrl) ? statusFromUrl : ''
   )
   const [search, setSearch] = useState('')
 
   useEffect(() => {
-    if (statusFromUrl && ['pending', 'approved', 'rejected'].includes(statusFromUrl)) {
-      setStatusFilter(statusFromUrl)
-      if (statusFromUrl === 'rejected') setMonthFilter('all')
-    }
-  }, [statusFromUrl])
-
-  useEffect(() => {
-    if (statusFilter === 'rejected') setMonthFilter('all')
-  }, [statusFilter])
-
-  useEffect(() => {
     const token = localStorage.getItem('token')
     if (!token) return
+    const controller = new AbortController()
+    const { signal } = controller
     const load = () => {
+      setLoadError('')
       const params = new URLSearchParams()
       if (monthFilter === 'future') params.set('future_only', 'true')
       else if (monthFilter === 'all') params.set('future_only', 'false')
@@ -51,15 +49,15 @@ export default function RegistrationsPage() {
       if (statusFilter) params.set('status', statusFilter)
       if (search.trim()) params.set('search', search.trim())
       setLoading(true)
-      api<Registration[]>(`/api/v1/registrations/my?${params}`, { token })
-        .then(setItems)
-        .catch(() => setItems([]))
-        .finally(() => setLoading(false))
+      api<Registration[]>(`/api/v1/registrations/my?${params}`, { token, signal })
+        .then((items) => { if (!signal.aborted) setItems(items) })
+        .catch(() => { if (!signal.aborted) setLoadError('Не удалось загрузить данные. Попробуйте ещё раз.') })
+        .finally(() => { if (!signal.aborted) setLoading(false) })
     }
     const id = search ? setTimeout(load, 200) : null
     if (!id) load()
-    return () => { if (id) clearTimeout(id) }
-  }, [monthFilter, statusFilter, search])
+    return () => { controller.abort(); if (id) clearTimeout(id) }
+  }, [monthFilter, statusFilter, search, reload])
 
   const handleCancel = async (id: number) => {
     if (!confirm('Отменить заявку?')) return
@@ -68,9 +66,17 @@ export default function RegistrationsPage() {
     try {
       await api(`/api/v1/registrations/${id}`, { method: 'DELETE', token })
       setItems((prev) => prev.filter((r) => r.registration_id !== id))
-    } catch {
-      alert('Ошибка отмены')
+    } catch (error) {
+      alert(error instanceof Error ? error.message : 'Ошибка отмены')
     }
+  }
+
+  if (loadError && !loading) {
+    return (
+      <div role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-900">
+        {loadError} <button type="button" className="min-h-[44px] underline" onClick={() => setReload((n) => n + 1)}>Повторить</button>
+      </div>
+    )
   }
 
   if (loading) {
@@ -117,7 +123,7 @@ export default function RegistrationsPage() {
               Одобренные
             </button>
             <button
-              onClick={() => setStatusFilter('rejected')}
+              onClick={() => { setStatusFilter('rejected'); setMonthFilter('all') }}
               className={`min-h-[44px] rounded-lg px-4 py-2.5 text-sm ${statusFilter === 'rejected' ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-600'}`}
             >
               Отклонённые

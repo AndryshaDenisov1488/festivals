@@ -52,6 +52,7 @@ def test_failed_restart_has_persisted_cooldown(tmp_path):
     health.check(state,run,now=1060)
     health.check(state,run,now=1120)
     assert sum('restart' in c for c in calls)==1
+    assert ['systemctl','start','tinyproxy-cursorvpn'] in calls
 
 
 def test_waits_for_proxy_to_listen_after_start(tmp_path):
@@ -69,6 +70,7 @@ def test_waits_for_proxy_to_listen_after_start(tmp_path):
     assert health.check(state,run,now=1060,sleep=sleeps.append)=='recovered'
     assert sleeps==[1]
     assert sum('restart' in c for c in calls)==1
+    assert ['systemctl','start','tinyproxy-cursorvpn'] in calls
 
 
 def test_actual_poll_defeats_slow_probe(tmp_path, monkeypatch):
@@ -91,3 +93,25 @@ def test_actual_poll_defeats_slow_probe(tmp_path, monkeypatch):
     assert not any("restart" in c for c in calls)
     assert json.loads(state.read_text())["failures"] == 0
     assert not health.poll_is_fresh(beat.stat().st_mtime + 70)
+
+
+def test_proxy_stays_closed_when_transport_is_inactive(tmp_path):
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append(command)
+        if command[0] == "curl" or "cursorvpn" in command and "is-active" in command:
+            return SimpleNamespace(returncode=1, stdout="")
+        return SimpleNamespace(returncode=0)
+
+    state = tmp_path / "state.json"
+    state.write_text('{"failures":1}')
+    assert health.check(state, run, now=1000) == "recovery_failed"
+    assert ["systemctl", "start", "tinyproxy-cursorvpn"] not in calls
+
+
+
+def test_recovery_failure_signals_systemd():
+    assert health.exit_code("recovery_failed") == 1
+    for status in ("healthy", "recovered", "bot_stopped", "unreachable"):
+        assert health.exit_code(status) == 0

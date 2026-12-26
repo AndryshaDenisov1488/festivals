@@ -1,22 +1,23 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useEffect, useSyncExternalStore } from 'react'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { Trophy } from 'lucide-react'
 
+function subscribeToSession(listener: () => void) {
+  window.addEventListener('storage', listener)
+  return () => window.removeEventListener('storage', listener)
+}
+
 export default function HomePage() {
   const router = useRouter()
-  const [checking, setChecking] = useState(true)
-
+  const checking = useSyncExternalStore(
+    subscribeToSession, () => Boolean(localStorage.getItem('token')), () => true
+  )
   useEffect(() => {
-    const token = typeof window !== 'undefined' ? localStorage.getItem('token') : null
-    if (token) {
-      router.replace('/dashboard')
-    } else {
-      setChecking(false)
-    }
-  }, [router])
+    if (checking) router.replace('/dashboard')
+  }, [router, checking])
 
   if (checking) {
     return (

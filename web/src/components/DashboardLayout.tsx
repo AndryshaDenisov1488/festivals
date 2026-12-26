@@ -189,7 +189,7 @@ export default function DashboardLayout({
     )
   }
 
-  const NavContent = () => (
+  const navContent = (
     <>
       {navItems.map(({ href, label, icon: Icon }) => (
         <Link
@@ -270,7 +270,7 @@ export default function DashboardLayout({
           </button>
         </div>
         <nav className="flex flex-1 flex-col space-y-1 overflow-auto p-2">
-          <NavContent />
+          {navContent}
         </nav>
       </aside>
 
@@ -280,7 +280,7 @@ export default function DashboardLayout({
           <span className="text-lg font-bold tracking-tight text-slate-800">Кабинет судьи</span>
         </div>
         <nav className="flex flex-1 flex-col space-y-1 p-2">
-          <NavContent />
+          {navContent}
         </nav>
       </aside>
 

@@ -58,11 +58,17 @@ def check(state_path, run=subprocess.run, now=None, sleep=time.sleep):
         save(state_path, state)
         log.warning('Telegram unreachable twice; recovering VPN (bot stays running)')
         try:
-            for operation, unit, timeout in [('stop', 'tinyproxy-cursorvpn', 15),
-                                             ('restart', 'cursorvpn', 30),
-                                             ('start', 'tinyproxy-cursorvpn', 90)]:
-                run(['systemctl', operation, unit], check=True, timeout=timeout)
-            # Type=simple reports started before tinyproxy binds its socket.
+            try:
+                run(['systemctl', 'stop', 'tinyproxy-cursorvpn'], check=True, timeout=15)
+                run(['systemctl', 'restart', 'cursorvpn'], check=True, timeout=30)
+            finally:
+                # После таймаута VPN мог уже восстановиться. Поднимать
+                # прокси можно только при активном изолированном транспорте.
+                if run(['systemctl', 'is-active', '--quiet', 'cursorvpn'], timeout=10).returncode == 0:
+                    run(['systemctl', 'start', 'tinyproxy-cursorvpn'], check=True, timeout=90)
+                else:
+                    log.error('VPN unavailable, proxy must remain stopped')
+                    raise RuntimeError('VPN has not recovered')
             # Give it time to listen and finish DNS/TLS rather than report failure.
             status = 'recovery_failed'
             for attempt in range(4):
@@ -71,7 +77,7 @@ def check(state_path, run=subprocess.run, now=None, sleep=time.sleep):
                     break
                 if attempt < 3:
                     sleep(1)
-        except (OSError, subprocess.SubprocessError) as exc:
+        except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
             log.error('VPN recovery failed: %s', type(exc).__name__)
             status = 'recovery_failed'
         log.warning('VPN recovery result: %s', status)
@@ -86,6 +92,11 @@ def save(path, state):
     temporary.replace(path)
 
 
+def exit_code(status):
+    log.info('Health: %s', status)
+    return 1 if status == 'recovery_failed' else 0
+
+
 if __name__ == '__main__':
     import fcntl
     logging.basicConfig(level=logging.INFO)
@@ -93,4 +104,4 @@ if __name__ == '__main__':
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     with (directory / 'lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        log.info('Health: %s', check(directory / 'state.json'))
+        raise SystemExit(exit_code(check(directory / 'state.json')))

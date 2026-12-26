@@ -5,16 +5,14 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from database import SessionLocal
 from models import Registration, Tournament, User
-from utils.registration_cancellation import record_registration_cancellation
+from services.registrations import Conflict, add_registration, cancel_registration as cancel_entry
 from models import RegistrationStatus
 from config import MAX_JUDGES_PER_TOURNAMENT, CHANNEL_ID, ADMIN_EMAIL
 from services.telegram_bot import telegram_bot
 from api.dependencies import get_current_user, get_db
 from api.utils import format_date, filter_by_search
 from utils.season import get_current_season_key, get_season_date_range, normalize_season_param
-from utils.date_utils import get_today
 
 
 router = APIRouter()
@@ -34,7 +32,6 @@ def my_registrations(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    from datetime import date
 
     q = db.query(Registration).join(Tournament, Registration.tournament_id == Tournament.tournament_id).filter(
         Registration.user_id == user.user_id
@@ -133,32 +130,12 @@ async def create_registration(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    tournament = db.query(Tournament).filter(Tournament.tournament_id == payload.tournament_id).first()
-    if not tournament:
-        raise HTTPException(status_code=404, detail="Tournament not found")
-    if tournament.date < get_today():
-        raise HTTPException(status_code=400, detail="Фестиваль уже прошёл. Запись на него закрыта.")
-
-    existing = db.query(Registration).filter(
-        Registration.user_id == user.user_id,
-        Registration.tournament_id == payload.tournament_id,
-    ).first()
-    if existing:
-        raise HTTPException(status_code=400, detail="Already registered")
-
-    approved_count = db.query(Registration).filter(
-        Registration.tournament_id == payload.tournament_id,
-        Registration.status == RegistrationStatus.APPROVED,
-    ).count()
-    if approved_count >= MAX_JUDGES_PER_TOURNAMENT:
-        raise HTTPException(status_code=400, detail="Max judges reached")
-
-    reg = Registration(
-        user_id=user.user_id,
-        tournament_id=payload.tournament_id,
-        status=RegistrationStatus.PENDING,
-    )
-    db.add(reg)
+    try:
+        reg, tournament = add_registration(
+            db, user.user_id, payload.tournament_id, MAX_JUDGES_PER_TOURNAMENT
+        )
+    except Conflict as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
     db.commit()
     db.refresh(reg)
 
@@ -180,14 +157,10 @@ async def cancel_registration(
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
-    from models import JudgePayment
-
-    reg = db.query(Registration).filter(
-        Registration.registration_id == registration_id,
-        Registration.user_id == user.user_id,
-    ).first()
-    if not reg:
-        raise HTTPException(status_code=404, detail="Registration not found")
+    try:
+        reg = cancel_entry(db, user.user_id, registration_id)
+    except Conflict as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
 
     user_name = f"{user.first_name} {user.last_name}"
     tournament_str = f"{format_date(reg.tournament.date)} {reg.tournament.name}"
@@ -198,13 +171,6 @@ async def cancel_registration(
     }
     previous_status = status_i18n.get(reg.status, reg.status)
 
-    record_registration_cancellation(db, reg)
-
-    db.query(JudgePayment).filter(
-        JudgePayment.user_id == user.user_id,
-        JudgePayment.tournament_id == reg.tournament_id,
-    ).delete(synchronize_session=False)
-    db.delete(reg)
     db.commit()
 
     await _notify_channel_cancel_registration(user_name, tournament_str, previous_status)

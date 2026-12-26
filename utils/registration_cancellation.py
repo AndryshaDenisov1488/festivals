@@ -24,7 +24,9 @@ def record_registration_cancellation(session: Session, registration: Registratio
     )
 
 
-def season_cancellation_filter(season_start: date, season_end_exclusive: date):
+def season_cancellation_filter(season_start: date, season_end_exclusive: date | None):
+    if season_end_exclusive is None:
+        return RegistrationCancellation.cancelled_at.isnot(None)
     return and_(
         RegistrationCancellation.cancelled_at >= datetime.combine(season_start, datetime.min.time()),
         RegistrationCancellation.cancelled_at < datetime.combine(season_end_exclusive, datetime.min.time()),

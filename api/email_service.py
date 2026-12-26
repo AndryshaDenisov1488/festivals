@@ -209,7 +209,7 @@ def send_new_registration_to_admin_email(admin_email: str, user_name: str, tourn
     send_email(admin_email, subject, text, html)
 
 
-def send_payment_reminder_email(email: str, user_name: str, tournament_name: str, tournament_date: str, is_repeat: bool = False) -> None:
+def send_payment_reminder_email(email: str, user_name: str, tournament_name: str, tournament_date: str, is_repeat: bool = False) -> bool:
     """Напоминание судье об оплате (дублирует Telegram)."""
     if is_repeat:
         subject = f"Повторное напоминание: оплата за турнир {tournament_name}"
@@ -241,10 +241,10 @@ def send_payment_reminder_email(email: str, user_name: str, tournament_name: str
       </p>
     """
     html = _base_html("Напоминание об оплате", content, accent_color="#d97706")
-    send_email(email, subject, text, html)
+    return send_email(email, subject, text, html)
 
 
-def send_tournament_added_email(email: str, tournament_name: str, tournament_date: str, tournament_month: str) -> None:
+def send_tournament_added_email(email: str, tournament_name: str, tournament_date: str, tournament_month: str) -> bool:
     """Уведомление о добавлении турнира (дублирует Telegram)."""
     subject = f"Новый турнир: {tournament_name} ({tournament_month})"
     text = f"Добавлен турнир «{tournament_name}» ({tournament_date}) в {tournament_month}."
@@ -260,7 +260,7 @@ def send_tournament_added_email(email: str, tournament_name: str, tournament_dat
       </p>
     """
     html = _base_html("Новый турнир", content, accent_color="#059669")
-    send_email(email, subject, text, html)
+    return send_email(email, subject, text, html)
 
 
 def send_tournament_changed_email(
@@ -268,7 +268,7 @@ def send_tournament_changed_email(
     tournament_name: str,
     tournament_date: str,
     changes: list[str],
-) -> None:
+) -> bool:
     """Уведомление об изменении турнира (дублирует Telegram)."""
     subject = f"Турнир изменён: {tournament_name}"
     changes_text = "\n".join(f"• {c}" for c in changes)
@@ -288,10 +288,10 @@ def send_tournament_changed_email(
       </div>
     """
     html = _base_html("Турнир изменён", content, accent_color="#d97706")
-    send_email(email, subject, text, html)
+    return send_email(email, subject, text, html)
 
 
-def send_tournament_deleted_email(email: str, tournament_name: str, tournament_month: str) -> None:
+def send_tournament_deleted_email(email: str, tournament_name: str, tournament_month: str) -> bool:
     """Уведомление об удалении турнира (дублирует Telegram)."""
     subject = f"Турнир удалён: {tournament_name} ({tournament_month})"
     text = f"Турнир «{tournament_name}» ({tournament_month}) удалён администратором из бота. Турнир отменён."
@@ -307,10 +307,10 @@ def send_tournament_deleted_email(email: str, tournament_name: str, tournament_m
       </p>
     """
     html = _base_html("Турнир удалён", content, accent_color="#b91c1c")
-    send_email(email, subject, text, html)
+    return send_email(email, subject, text, html)
 
 
-def send_earnings_request_email(email: str, user_name: str, tournaments: list) -> None:
+def send_earnings_request_email(email: str, user_name: str, tournaments: list) -> bool:
     """Запрос судье указать заработок за турнир(ы). tournaments = [(name, date), ...]"""
     if not tournaments:
         return
@@ -356,10 +356,10 @@ def send_earnings_request_email(email: str, user_name: str, tournaments: list) -
       </p>
     """
     html = _base_html("Укажите заработок", content, accent_color="#2563eb")
-    send_email(email, subject, text, html)
+    return send_email(email, subject, text, html)
 
 
-def send_tournament_reminder_email(email: str, tournament_name: str, tournament_date: str) -> None:
+def send_tournament_reminder_email(email: str, tournament_name: str, tournament_date: str) -> bool:
     subject = f"Напоминание: турнир завтра — {tournament_name}"
     text = (
         f"Добрый день!\n\n"
@@ -385,4 +385,4 @@ def send_tournament_reminder_email(email: str, tournament_name: str, tournament_
       </p>
     """
     html = _base_html("Напоминание о турнире", content, accent_color="#2563eb")
-    send_email(email, subject, text, html)
+    return send_email(email, subject, text, html)

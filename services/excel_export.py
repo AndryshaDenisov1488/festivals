@@ -3,8 +3,7 @@ import logging
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 from openpyxl.styles import PatternFill, Alignment, Font, Border, Side
-from openpyxl.worksheet.table import Table, TableStyleInfo
-from openpyxl.chart import BarChart, Reference, PieChart
+from openpyxl.chart import BarChart, PieChart
 from datetime import datetime
 from aiogram import types
 from config import MAX_MESSAGE_LENGTH
@@ -19,7 +18,7 @@ def split_text(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> list:
     messages = []
     while len(text) > max_length:
         split_index = text.rfind('\n', 0, max_length)
-        if split_index == -1:
+        if split_index <= 0:
             split_index = max_length
         messages.append(text[:split_index])
         text = text[split_index:]
@@ -28,6 +27,8 @@ def split_text(text: str, max_length: int = MAX_MESSAGE_LENGTH) -> list:
 
 def build_export_workbook(session, period, month=None, year=None, season_key=None):
     from models import Registration, Tournament, User
+    if period == 'season' and season_key == 'all':
+        period = 'all'
     if period == 'season' and not season_key:
         season_key = get_current_season_key()
     try:
@@ -52,7 +53,16 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
             return None, None, None
 
         # сортировка
-        regs.sort(key=lambda r: r.tournament.date)
+        regs.sort(key=lambda r: (r.tournament.date, r.user_id))
+        # Номера различают тёзок только внутри данной выгрузки.
+        from collections import Counter
+        names = {r.user_id: f"{r.user.first_name} {r.user.last_name}" for r in regs}
+        counts = Counter(names.values())
+        positions = Counter()
+        for uid, name in sorted(names.items()):
+            if counts[name] > 1:
+                positions[name] += 1
+                names[uid] = f"{name} (№{positions[name]})"
 
         # Создаем красивую книгу
         wb = Workbook()
@@ -92,7 +102,7 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
         # Подзаголовок с информацией о периоде
         ws_main.merge_cells('A2:F2')
         subtitle_cell = ws_main['A2']
-        period_text = f"📅 Период: {period.upper()} {month or year or 'ВСЕ ВРЕМЕНА'}"
+        period_text = f"📅 Период: {period.upper()} {month or year or season_key or 'ВСЕ ВРЕМЕНА'}"
         subtitle_cell.value = period_text
         subtitle_cell.font = Font(name='Arial', size=12, italic=True, color='2F5597')
         subtitle_cell.alignment = Alignment(horizontal='center', vertical='center')
@@ -134,7 +144,7 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
             data_row = [
                 t.date.strftime('%d.%m.%Y'),
                 t.name,
-                f"{u.first_name} {u.last_name}",
+                names[u.user_id],
                 u.function,
                 u.category,
                 status_emoji
@@ -218,17 +228,17 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
         # Сбор статистики с реальными данными об оплате
         stats = {}
         for r in regs:
-            name = f"{r.user.first_name} {r.user.last_name}"
-            if name not in stats:
-                stats[name] = {'Всего': 0, 'Утверждено': 0, 'Отклонено': 0, 'Ожидает': 0, 'Заработок': 0, 'Оплаченных_турниров': 0}
+            uid = r.user_id
+            if uid not in stats:
+                stats[uid] = {'Всего': 0, 'Утверждено': 0, 'Отклонено': 0, 'Ожидает': 0, 'Заработок': 0, 'Оплаченных_турниров': 0}
             
-            stats[name]['Всего'] += 1
+            stats[uid]['Всего'] += 1
             if r.status == RegistrationStatus.APPROVED:
-                stats[name]['Утверждено'] += 1
+                stats[uid]['Утверждено'] += 1
             elif r.status == RegistrationStatus.REJECTED:
-                stats[name]['Отклонено'] += 1
+                stats[uid]['Отклонено'] += 1
             else:
-                stats[name]['Ожидает'] += 1
+                stats[uid]['Ожидает'] += 1
         
         # Получаем реальные данные об оплате
         from models import JudgePayment
@@ -236,8 +246,7 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
         
         # Получаем заработок каждого судьи за выбранный период
         earnings_query = session.query(
-            User.first_name,
-            User.last_name,
+            User.user_id,
             func.sum(JudgePayment.amount).label('total_amount'),
             func.count(JudgePayment.payment_id).label('paid_tournaments')
         ).join(
@@ -265,13 +274,12 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
         earnings_data = earnings_query.group_by(User.user_id).all()
         
         # Обновляем статистику реальными данными об оплате
-        for first_name, last_name, amount, paid_tournaments in earnings_data:
-            name = f"{first_name} {last_name}"
-            if name in stats:
-                stats[name]['Заработок'] = amount or 0
-                stats[name]['Оплаченных_турниров'] = paid_tournaments or 0
+        for uid, amount, paid_tournaments in earnings_data:
+            if uid in stats:
+                stats[uid]['Заработок'] = amount or 0
+                stats[uid]['Оплаченных_турниров'] = paid_tournaments or 0
 
-        sorted_stats = sorted(stats.items(), key=lambda x: x[1]['Всего'], reverse=True)
+        sorted_stats = [(names[uid], stats[uid]) for uid in sorted(stats, key=lambda uid: (-stats[uid]['Всего'], uid))]
 
         # Заголовки статистики с улучшенным дизайном
         stat_headers = ['👤 Судья', '📊 Всего', '✅ Утверждено', '❌ Отклонено', '⏳ Ожидает', '📈 % Успеха', '💰 Заработок', '🏆 Рейтинг']
@@ -388,7 +396,7 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
         # Подзаголовок
         ws_summary.merge_cells('A2:F2')
         subtitle_cell = ws_summary['A2']
-        subtitle_cell.value = f"📊 Детальный анализ за период: {period.upper()} {month or year or 'ВСЕ ВРЕМЕНА'}"
+        subtitle_cell.value = f"📊 Детальный анализ за период: {period.upper()} {month or year or season_key or 'ВСЕ ВРЕМЕНА'}"
         subtitle_cell.font = Font(name='Arial', size=12, italic=True, color='2F5597')
         subtitle_cell.alignment = Alignment(horizontal='center', vertical='center')
         subtitle_cell.fill = PatternFill('solid', fgColor='F2F2F2')
@@ -399,7 +407,7 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
         total_rejected = sum(1 for r in regs if r.status == RegistrationStatus.REJECTED)
         total_pending = sum(1 for r in regs if r.status == RegistrationStatus.PENDING)
         
-        unique_judges = len(set(f"{r.user.first_name} {r.user.last_name}" for r in regs))
+        unique_judges = len(stats)
         unique_tournaments = len(set(r.tournament.tournament_id for r in regs))
         
         approval_rate = (total_approved / total_registrations * 100) if total_registrations > 0 else 0
@@ -517,7 +525,7 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
             
             # Берем топ-10 судей
             top_judges = sorted_stats[:10]
-            judges_names = [name[:12] + '...' if len(name) > 12 else name for name, _ in top_judges]
+            judges_names = [name for name, _ in top_judges]
             judges_counts = [data['Всего'] for _, data in top_judges]
             
             # Записываем данные в ячейки
@@ -544,7 +552,7 @@ def build_export_workbook(session, period, month=None, year=None, season_key=Non
                 ws_stats.add_chart(bar_chart, "J5")
 
         # Сохранить и отправить
-                bio = BytesIO()
+        bio = BytesIO()
         wb.save(bio)
         bio.seek(0)
         filename = "export_%s.xlsx" % datetime.now().strftime("%Y%m%d_%H%M%S")

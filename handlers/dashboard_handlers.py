@@ -87,23 +87,24 @@ def _format_dashboard_message(data: dict) -> str:
     registrations = data.get('registrations', {})
     message += f"📝 <b>ЗАЯВКИ:</b>\n"
     message += f"   • Ожидают: {registrations.get('pending', 0)}\n"
-    message += f"   • Утверждено сегодня: {registrations.get('approved_today', 0)}\n"
-    message += f"   • Отклонено сегодня: {registrations.get('rejected_today', 0)}\n"
-    message += f"   • За неделю: {registrations.get('this_week', 0)}\n\n"
-    
+    message += "   • Даты решений и подачи заявок не записываются.\n\n"
+
     # Финансы
     finances = data.get('finances', {})
     message += f"💰 <b>ФИНАНСЫ:</b>\n"
-    message += f"   • Выплачено: {finances.get('total_paid', 0):,.0f} руб.\n"
-    message += f"   • К доплате: {finances.get('unpaid', 0):,.0f} руб.\n"
-    message += f"   • Средний за турнир: {finances.get('avg_per_tournament', 0):,.0f} руб.\n"
-    message += f"   • За месяц: {finances.get('monthly_payments', 0):,.0f} руб.\n\n"
-    
+    if not finances:
+        message += "Финансовая статистика недоступна. Обновите сводку позже.\n\n"
+    else:
+        message += f"   • Выплачено: {finances.get('total_paid', 0):,.0f} руб.\n"
+        message += f"   • К доплате: {finances.get('unpaid', 0):,.0f} руб.\n"
+        message += f"   • Средний за турнир: {finances.get('avg_per_tournament', 0):,.0f} руб.\n"
+        message += f"   • За месяц: {finances.get('monthly_payments', 0):,.0f} руб.\n\n"
+
     # Активность
     activity = data.get('activity', {})
     message += f"📈 <b>АКТИВНОСТЬ:</b>\n"
-    message += f"   • Записей за неделю: {activity.get('registrations_week', 0)}\n"
-    message += f"   • Записей за месяц: {activity.get('registrations_month', 0)}\n"
+    message += f"   • Заявок на турниры последних 7 дней: {activity.get('registrations_week', 0)}\n"
+    message += f"   • Заявок на турниры этого месяца по сегодня: {activity.get('registrations_month', 0)}\n"
     message += f"   • Популярный день: {activity.get('popular_day', '—')}\n\n"
 
     # Отказы судей после одобрения
@@ -129,13 +130,12 @@ def _format_dashboard_message(data: dict) -> str:
             message += f"   {alert.get('message', '—')}\n"
         message += "\n"
     
-    # Последняя активность
-    recent_activity = data.get('recent_activity', [])
-    if recent_activity:
-        message += f"⏰ <b>ПОСЛЕДНЯЯ АКТИВНОСТЬ:</b>\n"
-        for activity in recent_activity[:3]:
-            message += f"   {activity.get('status', '❓')} {activity.get('judge', '—')} → {activity.get('tournament', '—')} ({activity.get('date', '—')}) {activity.get('time', '—')}\n"
-    
+    delivery = data.get("deliveries", {})
+    message += ("📨 Все отправки в очереди и журнале по каналам\n"
+                f"В очереди: {delivery.get('queued', 0)}, отправлено: {delivery.get('sent', 0)}, "
+                f"ошибок: {delivery.get('failed', 0)}, требуют сверки: {delivery.get('unknown', 0)}\n")
+    if data.get("missing_tournaments"):
+        message += f"⚠️ Отмен без связанного турнира: {data['missing_tournaments']}. Нужна сверка архива.\n"
     return message
 
 def _create_dashboard_keyboard() -> InlineKeyboardMarkup:
@@ -213,7 +213,10 @@ def _format_detailed_stats_message(data: dict) -> str:
     message += f"   • Всего зарегистрировано: {judges.get('total', 0)}\n"
     message += f"   • Активных в сезоне: {judges.get('active', 0)}\n"
     message += f"   • Новых в этом месяце: {judges.get('new_this_month', 0)}\n"
-    message += f"   • Процент активности: {(judges.get('active', 0) / judges.get('total', 1)) * 100:.1f}%\n\n"
+    total = judges.get('total')
+    if isinstance(total, int) and total:
+        message += f"   • Процент активности: {judges['active'] / total * 100:.1f}%\n\n"
+
     
     # Детальная статистика по турнирам
     tournaments = data.get('tournaments', {})
@@ -221,17 +224,21 @@ def _format_detailed_stats_message(data: dict) -> str:
     message += f"   • Всего в сезоне: {tournaments.get('total_season', 0)}\n"
     message += f"   • Прошло: {tournaments.get('past', 0)}\n"
     message += f"   • Запланировано: {tournaments.get('planned', 0)}\n"
-    message += f"   • Среднее в месяц: {tournaments.get('total_season', 0) / max(1, (datetime.now().month - 8) % 12):.1f}\n\n"
-    
+    if isinstance(tournaments.get("total_season"), int):
+        message += f"   • Среднее по 12 месяцам сезона: {tournaments['total_season'] / 12:.1f}\n\n"
+
     # Детальная финансовая статистика
     finances = data.get('finances', {})
     message += f"💰 <b>ДЕТАЛЬНАЯ ФИНАНСОВАЯ СТАТИСТИКА:</b>\n"
-    message += f"   • Общая сумма выплат: {finances.get('total_paid', 0):,.0f} руб.\n"
-    message += f"   • К доплате: {finances.get('unpaid', 0):,.0f} руб.\n"
-    message += f"   • Средний за турнир: {finances.get('avg_per_tournament', 0):,.0f} руб.\n"
-    message += f"   • Выплаты за месяц: {finances.get('monthly_payments', 0):,.0f} руб.\n"
-    message += f"   • Процент неоплаченных: {(finances.get('unpaid', 0) / max(1, finances.get('total_paid', 0) + finances.get('unpaid', 0))) * 100:.1f}%\n\n"
-    
+    if not finances:
+        message += "Финансовая статистика недоступна. Обновите сводку позже.\n\n"
+    else:
+        message += f"   • Общая сумма выплат: {finances.get('total_paid', 0):,.0f} руб.\n"
+        message += f"   • К доплате: {finances.get('unpaid', 0):,.0f} руб.\n"
+        message += f"   • Средний за турнир: {finances.get('avg_per_tournament', 0):,.0f} руб.\n"
+        message += f"   • Выплаты за месяц: {finances.get('monthly_payments', 0):,.0f} руб.\n"
+        message += f"   • Процент неоплаченных: {(finances.get('unpaid', 0) / max(1, finances.get('total_paid', 0) + finances.get('unpaid', 0))) * 100:.1f}%\n\n"
+
     # Топ судей (расширенный)
     top_judges = data.get('top_judges', [])
     if top_judges:

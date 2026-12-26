@@ -1,7 +1,7 @@
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy import Column, Integer, String, ForeignKey, Date, Index, Float, DateTime, Boolean, CheckConstraint
 from sqlalchemy.orm import relationship
-from datetime import date, datetime, timezone
+from datetime import datetime, timezone
 
 Base = declarative_base()
 
@@ -70,7 +70,7 @@ class Registration(Base):
     
     # Индексы для улучшения производительности
     __table_args__ = (
-        Index('idx_user_tournament', 'user_id', 'tournament_id'),
+        Index('uq_registration_pair', 'user_id', 'tournament_id', unique=True),
         Index('idx_tournament_status', 'tournament_id', 'status'),
         Index('idx_user_status', 'user_id', 'status'),
     )
@@ -118,6 +118,7 @@ class JudgePayment(Base):
     
     # Индексы для улучшения производительности
     __table_args__ = (
+        Index('uq_payment_pair', 'user_id', 'tournament_id', unique=True),
         Index('idx_user_payment', 'user_id'),
         Index('idx_tournament_payment', 'tournament_id'),
         Index('idx_payment_status', 'is_paid'),
@@ -127,3 +128,35 @@ class JudgePayment(Base):
         # Ограничения для валидации данных
         CheckConstraint('amount IS NULL OR amount >= 0', name='check_amount_positive'),
     )
+
+
+class IdentifierSequence(Base):
+    """Идентификаторы команд из Telegram не должны указывать на новый объект."""
+    __tablename__ = "identifier_sequences"
+
+    name = Column(String(32), primary_key=True)
+    last_id = Column(Integer, nullable=False)
+
+
+class NotificationBatch(Base):
+    """Идентификатор команды остаётся после очистки её содержимого."""
+    __tablename__ = "notification_batches"
+
+    event_id = Column(String(180), primary_key=True)
+    fingerprint = Column(String(64), nullable=False)
+    tournament_id = Column(Integer)
+    payload = Column(String)
+    created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+
+
+class NotificationDelivery(Base):
+    __tablename__ = "notification_deliveries"
+
+    event_id = Column(String(180), ForeignKey("notification_batches.event_id"), primary_key=True)
+    recipient_id = Column(Integer, primary_key=True)
+    channel = Column(String(12), primary_key=True)
+    status = Column(String(12), nullable=False, default="queued")
+    updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)
+    attempts = Column(Integer, nullable=False, default=0)
+
+    __table_args__ = (Index("idx_delivery_queue", "status", "updated_at"),)

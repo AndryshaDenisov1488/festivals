@@ -2,14 +2,8 @@
 import logging
 import asyncio
 from datetime import datetime, timedelta
-from typing import Dict, Optional
-from aiogram import types
+from typing import Dict
 from aiogram.dispatcher import FSMContext
-from states import (
-    RegisterReferee, AddTournament, EditTournament, EditProfile, 
-    MyRegistrations, CheckRegistrations, SendAllMessages, DeleteTournament,
-    PaymentAmount
-)
 
 logger = logging.getLogger(__name__)
 
@@ -28,6 +22,8 @@ class FSMGuard:
             "SendAllMessages": 10,  # 10 минут на отправку сообщения
             "DeleteTournament": 5,  # 5 минут на удаление турнира
             "PaymentAmount": 5,     # 5 минут на ввод суммы оплаты
+            "LinkEmail": 15,
+            "ManualPaymentInput": 5,
             "CorrectEarnings": 5,   # 5 минут на исправление заработка
         }
         
@@ -63,6 +59,18 @@ class FSMGuard:
             logger.info(f"FSM сессия завершена для пользователя {user_id}: {session['state_name']}")
             del self.active_sessions[user_id]
     
+    async def sync(self, user_id, state):
+        """Отслеживать после обработчика только фактически активный шаг."""
+        current = await state.get_state()
+        if not current:
+            self.end_session(user_id)
+            return
+        group = current.partition(":")[0]
+        if self.active_sessions.get(user_id, {}).get("state_name") == group:
+            self.update_activity(user_id)
+        else:
+            self.start_session(user_id, group, state)
+
     async def check_timeouts(self, bot):
         """Проверяет и завершает просроченные сессии"""
         now = datetime.now()
@@ -74,11 +82,13 @@ class FSMGuard:
             
             # Проверяем, истек ли таймаут
             if now - last_activity > timedelta(minutes=timeout_minutes):
-                expired_sessions.append(user_id)
+                expired_sessions.append((user_id, session, last_activity))
         
         # Завершаем просроченные сессии
-        for user_id in expired_sessions:
-            session = self.active_sessions[user_id]
+        for user_id, session, last_activity in expired_sessions:
+            if self.active_sessions.get(user_id) is not session or session["last_activity"] != last_activity:
+                continue
+            self.active_sessions.pop(user_id)
             state_name = session["state_name"]
             
             try:
@@ -93,8 +103,6 @@ class FSMGuard:
                 
             except Exception as e:
                 logger.error(f"Ошибка при завершении FSM сессии {user_id}: {e}")
-            finally:
-                del self.active_sessions[user_id]
     
     def _get_timeout_message(self, state_name: str) -> str:
         """Возвращает сообщение о завершении по таймауту"""
@@ -110,7 +118,7 @@ class FSMGuard:
             "PaymentAmount": "⏰ <b>Время ввода суммы оплаты истекло</b>\n\nВвод суммы был автоматически отменен. Вы можете вернуться к этому позже через меню заработка.",
             "CorrectEarnings": "⏰ <b>Время исправления заработка истекло</b>\n\nИсправление заработка было автоматически отменено. Вы можете вернуться к этому позже через меню заработка.",
         }
-        return messages.get(state_name, "⏰ <b>Время выполнения операции истекло</b>\n\nОперация была автоматически отменена из-за неактивности.")
+        return messages.get(state_name, "⏰ <b>Время выполнения операции истекло</b>\n\nОперация была автоматически отменена из-за неактивности. Откройте /start для возврата.")
     
     async def start_cleanup_task(self, bot):
         """Запускает фоновую задачу очистки"""

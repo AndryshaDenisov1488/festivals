@@ -28,6 +28,8 @@ export default function EarningsPage() {
   const [payments, setPayments] = useState<Payment[]>([])
   const [summary, setSummary] = useState<SummaryResponse | null>(null)
   const [loading, setLoading] = useState(true)
+  const [loadError, setLoadError] = useState('')
+  const [reload, setReload] = useState(0)
   const [confirming, setConfirming] = useState<number | null>(null)
   const [correcting, setCorrecting] = useState<number | null>(null)
   const [confirmAmount, setConfirmAmount] = useState('')
@@ -45,7 +47,10 @@ export default function EarningsPage() {
     api<{ is_special_judge?: boolean }>('/api/v1/users/me', { token }).then((me) => {
       setIsSpecialJudge(Boolean(me?.is_special_judge))
     }).catch(() => setIsSpecialJudge(false))
+    const controller = new AbortController()
+    const { signal } = controller
     const load = () => {
+      setLoadError('')
       const params = new URLSearchParams()
       if (monthFilter === 'future') params.set('future_only', 'true')
       else if (monthFilter === 'all') params.set('future_only', 'false')
@@ -53,20 +58,21 @@ export default function EarningsPage() {
       if (search.trim()) params.set('search', search.trim())
       setLoading(true)
       Promise.all([
-        api<Payment[]>(`/api/v1/earnings/my/payments?${params}`, { token: token ?? undefined }),
-        api<SummaryResponse>('/api/v1/earnings/my/summary', { token: token ?? undefined })
+        api<Payment[]>(`/api/v1/earnings/my/payments?${params}`, { token, signal }),
+        api<SummaryResponse>('/api/v1/earnings/my/summary', { token, signal })
       ])
         .then(([p, s]) => {
+          if (signal.aborted) return
           setPayments(p ?? [])
           setSummary(s ?? null)
         })
-        .catch(() => setPayments([]))
-        .finally(() => setLoading(false))
+        .catch(() => { if (!signal.aborted) setLoadError('Не удалось загрузить данные. Попробуйте ещё раз.') })
+        .finally(() => { if (!signal.aborted) setLoading(false) })
     }
     const id = search ? setTimeout(load, 200) : null
     if (!id) load()
-    return () => { if (id) clearTimeout(id) }
-  }, [monthFilter, search])
+    return () => { controller.abort(); if (id) clearTimeout(id) }
+  }, [monthFilter, search, reload])
 
   const submitAmount = async (payment: Payment, mode: 'confirm' | 'correct') => {
     const raw = mode === 'confirm' ? confirmAmount : correctAmount
@@ -100,10 +106,10 @@ export default function EarningsPage() {
           timeZone: 'Europe/Moscow', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit'
         })
         setPayments((prev) => prev.map((p) => p.payment_id === payment.payment_id ? { ...p, is_paid: true, amount, payment_date: paymentDate } : p))
-        api<SummaryResponse>('/api/v1/earnings/my/summary', { token }).then(setSummary).catch(() => {})
       } else {
         setPayments((prev) => prev.map((p) => p.payment_id === payment.payment_id ? { ...p, amount } : p))
       }
+      setReload((n) => n + 1)
       setModalPayment(null)
       setConfirmAmount('')
       setCorrectAmount('')
@@ -125,6 +131,14 @@ export default function EarningsPage() {
 
   const handleConfirm = async (payment: Payment) => submitAmount(payment, 'confirm')
   const handleCorrect = async (payment: Payment) => submitAmount(payment, 'correct')
+
+  if (loadError && !loading) {
+    return (
+      <div role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-900">
+        {loadError} <button type="button" className="min-h-[44px] underline" onClick={() => setReload((n) => n + 1)}>Повторить</button>
+      </div>
+    )
+  }
 
   if (loading) {
     return (

@@ -5,13 +5,12 @@
 """
 
 import logging
-from datetime import datetime, date, timedelta
-from typing import Dict, List, Tuple, Any
-from sqlalchemy import func, and_, or_
-from sqlalchemy.orm import joinedload
+from datetime import date, timedelta
+from typing import Dict, List, Any
+from sqlalchemy import func, and_
 
 from database import SessionLocal
-from models import User, Tournament, Registration, RegistrationStatus, JudgePayment, RegistrationCancellation
+from models import NotificationDelivery, User, Tournament, Registration, RegistrationStatus, JudgePayment, RegistrationCancellation
 from utils.registration_cancellation import (
     season_cancellation_filter,
     approved_cancellation_filter,
@@ -19,6 +18,7 @@ from utils.registration_cancellation import (
     get_responsibility_label,
 )
 from utils.season import get_current_season_key, get_season_date_range
+from utils.date_utils import get_today
 
 logger = logging.getLogger(__name__)
 
@@ -35,14 +35,21 @@ class DashboardService:
     async def get_dashboard_data(self) -> Dict[str, Any]:
         """Получает все данные для дашборда"""
         try:
+            missing = self.session.query(RegistrationCancellation).outerjoin(Tournament).filter(
+                Tournament.tournament_id.is_(None)
+            ).count()
+            deliveries = dict(self.session.query(NotificationDelivery.status, func.count()).group_by(
+                NotificationDelivery.status
+            ).all())
             dashboard_data = {
+                "missing_tournaments": missing,
+                "deliveries": deliveries,
                 'judges': await self._get_judges_stats(),
                 'tournaments': await self._get_tournaments_stats(),
                 'registrations': await self._get_registrations_stats(),
                 'finances': await self._get_finances_stats(),
                 'activity': await self._get_activity_stats(),
                 'top_judges': await self._get_top_judges(),
-                'recent_activity': await self._get_recent_activity(),
                 'season_info': await self._get_season_info(),
                 'refusals': await self._get_refusals_stats(),
                 'alerts': await self._get_alerts()
@@ -51,6 +58,8 @@ class DashboardService:
         except Exception as e:
             logger.error(f"Ошибка при получении данных дашборда: {e}")
             return {}
+        finally:
+            self.session.close()
     
     async def _get_judges_stats(self) -> Dict[str, Any]:
         """Статистика по судьям"""
@@ -60,22 +69,19 @@ class DashboardService:
             # Активные судьи (с записями в текущем сезоне)
             current_season_start = self._get_current_season_start()
             active_judges = self.session.query(User).join(Registration).join(Tournament).filter(
-                Tournament.date >= current_season_start
+                Tournament.date.between(current_season_start, self._get_current_season_end())
             ).distinct().count()
             
-            # Новые судьи в этом месяце
-            month_start = date.today().replace(day=1)
-            new_judges_this_month = self.session.query(User).filter(
-                func.date(User.created_at) >= month_start
-            ).count()
-            
+            # Модель не хранит дату создания профиля.
+            new_judges_this_month = "нет даты регистрации"
+
             # Судьи с наибольшим количеством турниров
             most_active_judge = self.session.query(
                 User.first_name,
                 User.last_name,
                 func.count(Registration.registration_id).label('tournaments_count')
             ).join(Registration).join(Tournament).filter(
-                Tournament.date >= current_season_start,
+                Tournament.date.between(current_season_start, self._get_current_season_end()),
                 Registration.status == RegistrationStatus.APPROVED
             ).group_by(User.user_id).order_by(
                 func.count(Registration.registration_id).desc()
@@ -92,7 +98,8 @@ class DashboardService:
             }
         except Exception as e:
             logger.error(f"Ошибка при получении статистики судей: {e}")
-            return {'total': 0, 'active': 0, 'new_this_month': 0, 'most_active': {'name': 'Ошибка', 'tournaments': 0}}
+            self.session.rollback()
+            return {'total': 'недоступно', 'active': 'недоступно', 'new_this_month': 'недоступно', 'most_active': {'name': 'Нет данных'}}
     
     async def _get_tournaments_stats(self) -> Dict[str, Any]:
         """Статистика по турнирам"""
@@ -101,25 +108,25 @@ class DashboardService:
             
             # Все турниры в сезоне
             total_tournaments = self.session.query(Tournament).filter(
-                Tournament.date >= current_season_start
+                Tournament.date.between(current_season_start, self._get_current_season_end())
             ).count()
             
             # Прошедшие турниры
             past_tournaments = self.session.query(Tournament).filter(
                 and_(
-                    Tournament.date >= current_season_start,
-                    Tournament.date < date.today()
+                    Tournament.date.between(current_season_start, self._get_current_season_end()),
+                    Tournament.date < get_today()
                 )
             ).count()
             
             # Запланированные турниры
             planned_tournaments = self.session.query(Tournament).filter(
-                Tournament.date >= date.today()
+                Tournament.date.between(get_today(), self._get_current_season_end())
             ).count()
             
             # Ближайший турнир
             next_tournament = self.session.query(Tournament).filter(
-                Tournament.date >= date.today()
+                Tournament.date.between(get_today(), self._get_current_season_end())
             ).order_by(Tournament.date).first()
             
             # Популярный день недели
@@ -127,7 +134,7 @@ class DashboardService:
                 func.strftime('%w', Tournament.date).label('weekday'),
                 func.count(Tournament.tournament_id).label('count')
             ).filter(
-                Tournament.date >= current_season_start
+                Tournament.date.between(current_season_start, self._get_current_season_end())
             ).group_by('weekday').order_by(
                 func.count(Tournament.tournament_id).desc()
             ).first()
@@ -142,13 +149,15 @@ class DashboardService:
                 'next': {
                     'name': next_tournament.name if next_tournament else "Нет запланированных",
                     'date': next_tournament.date.strftime('%d.%m.%Y') if next_tournament else "—",
-                    'days_left': (next_tournament.date - date.today()).days if next_tournament else 0
+                    'days_left': (next_tournament.date - get_today()).days if next_tournament else 0
                 },
                 'popular_day': popular_day_name
             }
         except Exception as e:
             logger.error(f"Ошибка при получении статистики турниров: {e}")
-            return {'total_season': 0, 'past': 0, 'planned': 0, 'next': {'name': 'Ошибка', 'date': '—', 'days_left': 0}, 'popular_day': 'Ошибка'}
+            self.session.rollback()
+            return {'total_season': 'недоступно', 'past': 'недоступно', 'planned': 'недоступно',
+                    'next': {'name': 'недоступно', 'date': '—', 'days_left': 0}, 'popular_day': 'недоступно'}
     
     async def _get_registrations_stats(self) -> Dict[str, Any]:
         """Статистика по заявкам"""
@@ -158,39 +167,13 @@ class DashboardService:
                 Registration.status == RegistrationStatus.PENDING
             ).count()
             
-            # Утверждено сегодня
-            today = date.today()
-            approved_today = self.session.query(Registration).join(Tournament).filter(
-                and_(
-                    Registration.status == RegistrationStatus.APPROVED,
-                    func.date(Registration.updated_at) == today
-                )
-            ).count()
-            
-            # Отклонено сегодня
-            rejected_today = self.session.query(Registration).join(Tournament).filter(
-                and_(
-                    Registration.status == RegistrationStatus.REJECTED,
-                    func.date(Registration.updated_at) == today
-                )
-            ).count()
-            
-            # Заявки за неделю
-            week_ago = date.today() - timedelta(days=7)
-            registrations_this_week = self.session.query(Registration).join(Tournament).filter(
-                Tournament.date >= week_ago
-            ).count()
-            
-            return {
-                'pending': pending,
-                'approved_today': approved_today,
-                'rejected_today': rejected_today,
-                'this_week': registrations_this_week
-            }
-        except Exception as e:
-            logger.error(f"Ошибка при получении статистики заявок: {e}")
-            return {'pending': 0, 'approved_today': 0, 'rejected_today': 0, 'this_week': 0}
-    
+            # В этой схеме нет времени подачи или принятия решения.
+            return {"pending": pending}
+        except Exception:
+            logger.exception("Ошибка при получении статистики заявок")
+            self.session.rollback()
+            return {"pending": "недоступно"}
+
     async def _get_finances_stats(self) -> Dict[str, Any]:
         """Статистика по финансам"""
         try:
@@ -213,7 +196,7 @@ class DashboardService:
             ).scalar() or 0
             
             # Выплаты за месяц
-            month_start = date.today().replace(day=1)
+            month_start = get_today().replace(day=1)
             monthly_payments = self.session.query(func.sum(JudgePayment.amount)).filter(
                 and_(
                     JudgePayment.is_paid == True,
@@ -230,21 +213,22 @@ class DashboardService:
             }
         except Exception as e:
             logger.error(f"Ошибка при получении финансовой статистики: {e}")
-            return {'total_paid': 0.0, 'unpaid': 0.0, 'avg_per_tournament': 0.0, 'monthly_payments': 0.0}
+            self.session.rollback()
+            return {}
     
     async def _get_activity_stats(self) -> Dict[str, Any]:
         """Статистика активности"""
         try:
             # Записи за неделю
-            week_ago = date.today() - timedelta(days=7)
+            week_ago = get_today() - timedelta(days=6)
             registrations_week = self.session.query(Registration).join(Tournament).filter(
-                Tournament.date >= week_ago
+                Tournament.date.between(week_ago, get_today())
             ).count()
             
             # Записи за месяц
-            month_start = date.today().replace(day=1)
+            month_start = get_today().replace(day=1)
             registrations_month = self.session.query(Registration).join(Tournament).filter(
-                Tournament.date >= month_start
+                Tournament.date.between(month_start, get_today())
             ).count()
             
             # Самый активный день недели
@@ -252,7 +236,7 @@ class DashboardService:
                 func.strftime('%w', Tournament.date).label('weekday'),
                 func.count(Registration.registration_id).label('count')
             ).join(Registration).filter(
-                Tournament.date >= month_start
+                Tournament.date.between(month_start, get_today())
             ).group_by('weekday').order_by(
                 func.count(Registration.registration_id).desc()
             ).first()
@@ -267,7 +251,7 @@ class DashboardService:
             }
         except Exception as e:
             logger.error(f"Ошибка при получении статистики активности: {e}")
-            return {'registrations_week': 0, 'registrations_month': 0, 'popular_day': 'Ошибка'}
+            return {"registrations_week": "недоступно", "registrations_month": "недоступно", "popular_day": "Ошибка"}
     
     async def _get_top_judges(self) -> List[Dict[str, Any]]:
         """Топ судей по заработку"""
@@ -297,43 +281,6 @@ class DashboardService:
             logger.error(f"Ошибка при получении топ судей: {e}")
             return []
     
-    async def _get_recent_activity(self) -> List[Dict[str, Any]]:
-        """Последняя активность"""
-        try:
-            # Последние 5 записей на турниры
-            recent_registrations = self.session.query(
-                User.first_name,
-                User.last_name,
-                Tournament.name,
-                Tournament.date,
-                Registration.status,
-                Registration.created_at
-            ).join(Registration).join(Tournament).order_by(
-                Registration.created_at.desc()
-            ).limit(5).all()
-            
-            activities = []
-            for reg in recent_registrations:
-                status_emoji = {
-                    RegistrationStatus.PENDING: '⏳',
-                    RegistrationStatus.APPROVED: '✅',
-                    RegistrationStatus.REJECTED: '❌'
-                }.get(reg[4], '❓')
-                
-                activities.append({
-                    'type': 'registration',
-                    'judge': f"{reg[0]} {reg[1]}",
-                    'tournament': reg[2],
-                    'date': reg[3].strftime('%d.%m'),
-                    'status': status_emoji,
-                    'time': reg[5].strftime('%H:%M')
-                })
-            
-            return activities
-        except Exception as e:
-            logger.error(f"Ошибка при получении последней активности: {e}")
-            return []
-    
     async def _get_season_info(self) -> Dict[str, Any]:
         """Информация о сезоне"""
         try:
@@ -341,11 +288,11 @@ class DashboardService:
             current_season_end = self._get_current_season_end()
             
             # Дней до конца сезона
-            days_to_end = (current_season_end - date.today()).days
+            days_to_end = (current_season_end - get_today()).days
             
             # Прогресс сезона
             total_days = (current_season_end - current_season_start).days
-            passed_days = (date.today() - current_season_start).days
+            passed_days = (get_today() - current_season_start).days
             progress = min(100, max(0, (passed_days / total_days) * 100)) if total_days > 0 else 0
             
             return {
@@ -388,7 +335,7 @@ class DashboardService:
                 })
             
             # Ближайшие турниры (завтра)
-            tomorrow = date.today() + timedelta(days=1)
+            tomorrow = get_today() + timedelta(days=1)
             tomorrow_tournaments = self.session.query(Tournament).filter(
                 Tournament.date == tomorrow
             ).count()
@@ -476,12 +423,5 @@ class DashboardService:
                 'monthly': []
             }
 
-# Глобальный экземпляр сервиса
-_dashboard_service = None
-
 def get_dashboard_service() -> DashboardService:
-    """Получает экземпляр сервиса дашборда"""
-    global _dashboard_service
-    if _dashboard_service is None:
-        _dashboard_service = DashboardService()
-    return _dashboard_service
+    return DashboardService()

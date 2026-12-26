@@ -1,12 +1,14 @@
 import asyncio
 import logging
 from contextlib import AsyncExitStack
-from datetime import date, datetime, timedelta
+from datetime import date, timedelta
 from typing import Literal, Optional
 
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query
+from services import delivery
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
-from sqlalchemy import func, and_, text
+from sqlalchemy import func, and_
+from services.registrations import Conflict, decide, remove_tournament, serialize_writes
 from database import SessionLocal
 from models import User, Tournament, Registration, RegistrationStatus, JudgePayment, RegistrationCancellation
 from config import ADMIN_IDS, MAX_JUDGES_PER_TOURNAMENT, BOT_TOKEN
@@ -51,6 +53,7 @@ def _get_responsibility_label(refusal_pct: float) -> str:
 
 class BroadcastIn(BaseModel):
     message: str
+    command_id: str | None = None
 
 
 class AdminUserUpdateIn(BaseModel):
@@ -62,6 +65,7 @@ class AdminUserUpdateIn(BaseModel):
 
 
 class TournamentCreateIn(BaseModel):
+    command_id: str | None = None
     name: str
     date: str
     month: str
@@ -78,20 +82,34 @@ async def broadcast(
     payload: BroadcastIn,
     admin: User = Depends(get_current_admin),
 ):
-    from config import BOT_TOKEN
-    if not BOT_TOKEN or not payload.message:
-        raise HTTPException(status_code=400, detail="Invalid request")
+    if not BOT_TOKEN or not payload.message.strip():
+        raise HTTPException(status_code=400, detail="Пустое сообщение или недоступен бот")
     with SessionLocal() as db:
-        users = db.query(User.user_id).filter(User.is_blocked.is_(False)).all()
-    async with telegram_bot(BOT_TOKEN) as bot:
-        ok, fail = 0, 0
-        for u in users:
-            try:
-                await bot.send_message(u.user_id, payload.message, parse_mode="HTML")
-                ok += 1
-            except Exception:
-                fail += 1
-        return {"total": len(users), "ok": ok, "fail": fail}
+        try:
+            event_id = delivery.command_key("web-broadcast", admin.user_id, payload.command_id)
+            serialize_writes(db)
+            delivery.enqueue(db, event_id, {"text": payload.message})
+            db.commit()
+            return _broadcast_status(db, event_id)
+        except Conflict as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+
+
+def _broadcast_status(db, event_id):
+    counts = delivery.counts(db, event_id)
+    return {
+        "event_id": event_id, "total": sum(counts.values()), "ok": counts.get("sent", 0),
+        "queued": counts.get("queued", 0) + counts.get("sending", 0),
+        "fail": counts.get("failed", 0) + counts.get("skipped", 0), "unknown": counts.get("unknown", 0),
+    }
+
+
+@router.get("/broadcast/{event_id}")
+def broadcast_status(event_id: str, admin: User = Depends(get_current_admin)):
+    with SessionLocal() as db:
+        if not event_id.startswith(f"web-broadcast:{admin.user_id}:") or not db.get(delivery.Batch, event_id):
+            raise HTTPException(404, "Рассылка не найдена")
+        return _broadcast_status(db, event_id)
 
 
 @router.get("/registrations")
@@ -103,7 +121,6 @@ def admin_list_registrations(
     search: Optional[str] = Query(None, description="Поиск по имени судьи или турниру"),
     admin: User = Depends(get_current_admin),
 ):
-    from datetime import date
 
     db = SessionLocal()
     try:
@@ -167,7 +184,7 @@ def admin_registration_refusals_stats(
         if season_start is None or season_end is None:
             season_start = date.min
             season_end = date.max
-        season_end_exclusive = season_end + timedelta(days=1)
+        season_end_exclusive = season_end + timedelta(days=1) if season_key else None
 
         season_filter = season_cancellation_filter(season_start, season_end_exclusive)
         approved_filter = and_(season_filter, approved_cancellation_filter())
@@ -275,49 +292,22 @@ async def _decide(registration_id: int, payload: Optional[DecisionIn], target: s
     expected = payload.expected_status if payload else RegistrationStatus.PENDING
     approved = target == RegistrationStatus.APPROVED
     with SessionLocal() as db:
-        # Serialize the capacity check, status transition and payroll update.
-        if db.get_bind().dialect.name == "sqlite":
-            db.execute(text("BEGIN IMMEDIATE"))
-        reg = db.query(Registration).filter_by(registration_id=registration_id).with_for_update().first()
-        if not reg:
-            raise HTTPException(404, "Заявка не найдена")
-        if reg.status != expected or expected == target:
-            raise HTTPException(409, "Решение уже принято. Обновите список заявок.")
-        tid, uid = reg.tournament_id, reg.user_id
-        tournament = db.query(Tournament).filter_by(tournament_id=tid).with_for_update().one()
-        if tournament.date < get_today():
-            raise HTTPException(409, "Фестиваль уже прошёл.")
-        blocked, email = reg.user.is_blocked, reg.user.email
-        name, day = tournament.name, format_date(tournament.date)
-        payments = db.query(JudgePayment).filter_by(user_id=uid, tournament_id=tid).all()
-        if approved:
-            if blocked:
-                raise HTTPException(409, "Судья заблокирован.")
-            count = db.query(Registration).filter_by(
-                tournament_id=tid, status=RegistrationStatus.APPROVED
-            ).count()
-            if count >= MAX_JUDGES_PER_TOURNAMENT:
-                raise HTTPException(409, "Достигнут лимит судей.")
-            if not payments:
-                db.add(JudgePayment(user_id=uid, tournament_id=tid))
-        elif expected == RegistrationStatus.APPROVED:
-            for payment in payments:
-                if (payment.is_paid or payment.amount is not None or payment.payment_date
-                        or payment.last_payment_response_status or payment.last_payment_response_date):
-                    raise HTTPException(409, "Есть данные об оплате. Сначала проверьте выплату.")
-                db.delete(payment)
-        reg.status = target
+        try:
+            result = decide(db, registration_id, expected, target, MAX_JUDGES_PER_TOURNAMENT)
+        except Conflict as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        uid, blocked, email = result.uid, result.blocked, result.email
         db.commit()
 
     changed = expected != RegistrationStatus.PENDING
     notified = False
     if not blocked:
-        notified = await _notify_decision(uid, f"{day} {name}", approved, changed)
+        notified = await _notify_decision(uid, result.tournament, approved, changed)
         if email:
             try:
                 from api.email_service import send_registration_approved_email, send_registration_rejected_email
                 send = send_registration_approved_email if approved else send_registration_rejected_email
-                await asyncio.to_thread(send, email, name, day)
+                await asyncio.to_thread(send, email, result.name, result.day)
             except Exception:
                 logger.warning("Ошибка отправки решения по почте user_id=%s", uid)
     return {"ok": True, "status": target, "notified": notified}
@@ -383,10 +373,10 @@ def admin_list_users(
 
         refusal_start = season_start or date.min
         refusal_end = season_end or date.max
-        season_end_exclusive = refusal_end + timedelta(days=1)
+        season_end_exclusive = refusal_end + timedelta(days=1) if season_key else None
         season_filter = season_cancellation_filter(refusal_start, season_end_exclusive)
         cancellation_rows = []
-        if user_ids and season_key is not None:
+        if user_ids:
             cancellation_rows = (
                 db.query(
                     RegistrationCancellation.user_id,
@@ -405,8 +395,6 @@ def admin_list_users(
             count_users_season_approved_assignments(
                 db, user_ids, refusal_start, refusal_end, season_filter
             )
-            if season_key is not None
-            else {}
         )
 
         result = []
@@ -534,97 +522,15 @@ async def admin_create_tournament(
         d = datetime.strptime(payload.date, "%Y-%m-%d").date()
     except ValueError:
         raise HTTPException(status_code=400, detail="Неверный формат даты (YYYY-MM-DD)")
-    month = _month_from_date(d)
-    db = SessionLocal()
-    try:
-        t = Tournament(name=payload.name.strip(), date=d, month=month)
-        db.add(t)
-        db.commit()
-        db.refresh(t)
-        from services.payment_system import PaymentSystem
-        ps = PaymentSystem(bot=None)
-        await ps.create_payment_records(t.tournament_id)
-        formatted = f"{format_date(t.date)} {t.name}"
-        users = [u for u in db.query(User).all() if not getattr(u, "is_blocked", False)]
-        if BOT_TOKEN:
-            try:
-                async with telegram_bot(BOT_TOKEN) as bot:
-                    for u in users:
-                        try:
-                            await bot.send_message(u.user_id, f"🆕 Добавлен турнир <b>{formatted}</b> в <b>{t.month}</b>.", parse_mode="HTML")
-                            await asyncio.sleep(0.05)
-                        except Exception:
-                            pass
-            except Exception as e:
-                logger.exception("Notify new tournament: %s", e)
-        for u in users:
-            if u.email:
-                try:
-                    from api.email_service import send_tournament_added_email
-                    send_tournament_added_email(u.email, t.name, format_date(t.date), t.month)
-                except Exception as e:
-                    logger.exception("Email new tournament to %s: %s", u.email, e)
-        return {
-            "tournament_id": t.tournament_id,
-            "name": t.name,
-            "date": format_date(t.date),
-            "month": t.month,
-        }
-    finally:
-        db.close()
-
-
-async def _notify_tournament_change(
-    old_name: str,
-    old_date: date,
-    old_month: str,
-    new_name: str,
-    new_date: date,
-    new_month: str,
-) -> None:
-    """Отправляет уведомление об изменении турнира всем пользователям (бот + email)."""
-    changes_html = []
-    changes_plain = []
-    if old_date != new_date:
-        s = f"{old_date.strftime('%d.%m.%Y')} → {new_date.strftime('%d.%m.%Y')}"
-        changes_html.append(f"📅 <b>Дата:</b> {s}")
-        changes_plain.append(f"Дата: {s}")
-    if old_name != new_name:
-        changes_html.append(f"🏆 <b>Название:</b> {old_name} → {new_name}")
-        changes_plain.append(f"Название: {old_name} → {new_name}")
-    if old_month != new_month:
-        changes_html.append(f"📆 <b>Месяц:</b> {old_month} → {new_month}")
-        changes_plain.append(f"Месяц: {old_month} → {new_month}")
-    if not changes_html:
-        return
-    import asyncio
-    db = SessionLocal()
-    try:
-        users = [u for u in db.query(User).all() if not getattr(u, "is_blocked", False)]
-        if BOT_TOKEN:
-            message = (
-                "🔄 <b>Турнир изменён</b>\n\n"
-                f"🏆 <b>Турнир:</b> {new_date.strftime('%d.%m.%Y')} {new_name}\n\n"
-                "📝 <b>Изменения:</b>\n" + "\n".join(f"• {c}" for c in changes_html)
-            )
-            async with telegram_bot(BOT_TOKEN) as bot:
-                for u in users:
-                    try:
-                        await bot.send_message(u.user_id, message, parse_mode="HTML")
-                        await asyncio.sleep(0.05)
-                    except Exception:
-                        pass
-        for u in users:
-            if u.email:
-                try:
-                    from api.email_service import send_tournament_changed_email
-                    send_tournament_changed_email(u.email, new_name, new_date.strftime('%d.%m.%Y'), changes_plain)
-                except Exception as e:
-                    logger.exception("Email tournament change to %s: %s", u.email, e)
-    except Exception as e:
-        logger.exception("Notify tournament change: %s", e)
-    finally:
-        db.close()
+    with SessionLocal() as db:
+        try:
+            event_id = delivery.command_key("web-new", admin.user_id, payload.command_id)
+            tid = delivery.create_event(db, payload.name, d, event_id)
+            db.commit()
+        except Conflict as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+    return {"tournament_id": tid, "name": payload.name.strip(), "date": format_date(d),
+            "month": _month_from_date(d)}
 
 
 @router.patch("/tournaments/{tournament_id}", status_code=204)
@@ -635,6 +541,7 @@ async def admin_update_tournament(
 ):
     db = SessionLocal()
     try:
+        serialize_writes(db)
         t = db.query(Tournament).filter(Tournament.tournament_id == tournament_id).first()
         if not t:
             raise HTTPException(status_code=404, detail="Tournament not found")
@@ -649,10 +556,10 @@ async def admin_update_tournament(
             except ValueError:
                 raise HTTPException(status_code=400, detail="Неверный формат даты (YYYY-MM-DD)")
         elif payload.month is not None:
-            t.month = payload.month.strip()
+            t.month = _month_from_date(t.date)
+        delivery.queue_changes(db, delivery.command_key("web-change", admin.user_id, None),
+                               t, (old_name, old_date, old_month))
         db.commit()
-        db.refresh(t)
-        await _notify_tournament_change(old_name, old_date, old_month, t.name, t.date, t.month)
         return
     finally:
         db.close()
@@ -704,6 +611,7 @@ def admin_earnings_list(
                     "with_amount": 0,
                     "without_amount": 0,
                     "total_amount": 0.0,
+                    "confirmed_amount": 0.0,
                     "tournaments": [],
                     "without_amount_list": [],
                 }
@@ -721,6 +629,8 @@ def admin_earnings_list(
             if payment.amount is not None:
                 d["with_amount"] += 1
                 d["total_amount"] += payment.amount
+                if payment.is_paid:
+                    d["confirmed_amount"] += payment.amount
             else:
                 d["without_amount"] += 1
                 d["without_amount_list"].append({
@@ -818,8 +728,9 @@ async def admin_earnings_request(
         if not by_user:
             return {"sent": 0, "message": "Все суммы уже указаны"}
         bot = await stack.enter_async_context(telegram_bot(BOT_TOKEN)) if BOT_TOKEN else None
-        sent = 0
+        sent = delivered = failed = 0
         for user_id, items in by_user.items():
+            before = sent
             user = items[0][0]
             tournaments = [(t.name, format_date(t.date)) for _, t in items]
             if len(tournaments) == 1:
@@ -841,74 +752,42 @@ async def admin_earnings_request(
                     sent += 1
                     await asyncio.sleep(0.05)
                 except Exception as e:
+                    failed += 1
                     logger.exception("Earnings request to %s: %s", user.user_id, e)
             if user.email:
                 try:
                     from api.email_service import send_earnings_request_email
-                    send_earnings_request_email(user.email, f"{user.first_name} {user.last_name}", tournaments)
-                    sent += 1
+                    if await asyncio.to_thread(send_earnings_request_email, user.email,
+                                               f"{user.first_name} {user.last_name}", tournaments):
+                        sent += 1
+                    else:
+                        failed += 1
                 except Exception as e:
+                    failed += 1
                     logger.exception("Earnings request email to %s: %s", user.email, e)
-        return {"sent": sent}
-
-
-async def _notify_tournament_deleted_background(
-    title: str,
-    month: str,
-    recipients: list[tuple[int, Optional[str]]],
-) -> None:
-    """Фоновая рассылка после DELETE /tournaments — не держит HTTP-ответ."""
-    msg = f"❗️ Турнир «{title}» ({month}) удалён администратором из бота. Турнир отменён."
-    if BOT_TOKEN:
-        async with telegram_bot(BOT_TOKEN) as bot:
-            batch_size = 25
-            user_ids = [uid for uid, _ in recipients]
-            for index in range(0, len(user_ids), batch_size):
-                batch = user_ids[index:index + batch_size]
-                results = await asyncio.gather(
-                    *(bot.send_message(uid, msg) for uid in batch),
-                    return_exceptions=True,
-                )
-                for uid, result in zip(batch, results):
-                    if isinstance(result, Exception):
-                        logger.error("Notify delete to %s failed: %s", uid, result)
-                if index + batch_size < len(user_ids):
-                    await asyncio.sleep(1)
-
-    from api.email_service import send_tournament_deleted_email
-
-    for uid, email in recipients:
-        if not email:
-            continue
-        try:
-            await asyncio.to_thread(send_tournament_deleted_email, email, title, month)
-        except Exception as e:
-            logger.exception("Email tournament deleted to %s (user %s): %s", email, uid, e)
+            delivered += int(sent > before)
+        return {"sent": sent, "recipients": len(by_user), "delivered": delivered, "failed": failed}
 
 
 @router.delete("/tournaments/{tournament_id}", status_code=204)
 async def admin_delete_tournament(
     tournament_id: int,
-    background_tasks: BackgroundTasks,
     admin: User = Depends(get_current_admin),
 ):
     db = SessionLocal()
     try:
+        serialize_writes(db)
         t = db.query(Tournament).filter(Tournament.tournament_id == tournament_id).first()
         if not t:
             raise HTTPException(status_code=404, detail="Tournament not found")
         title = f"{format_date(t.date)} {t.name}"
         month = t.month
-        db.delete(t)
+        try:
+            remove_tournament(db, t)
+        except Conflict as exc:
+            raise HTTPException(exc.status, str(exc)) from exc
+        delivery.enqueue(db, f"deleted:{tournament_id}", delivery.deleted_payload(title, month))
         db.commit()
-        recipients = [
-            (u.user_id, u.email)
-            for u in db.query(User).all()
-            if not getattr(u, "is_blocked", False)
-        ]
-        background_tasks.add_task(
-            _notify_tournament_deleted_background, title, month, recipients
-        )
         return
     finally:
         db.close()

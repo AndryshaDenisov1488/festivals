@@ -38,332 +38,46 @@
 
 **Judges Bot v2** — Экосистема для судей: Telegram-бот, FastAPI, Next.js веб-портал, заявки, выплаты.
 
-Система является частью экосистемы **ФФКМ** и развёрнута на production-сервере:
-
-| | |
-|--|--|
-| Сервер | xkvlorcrjx (45.12.237.105, Beget VPS) |
-| ОС | Ubuntu 22.04.5 LTS |
-| URL | https://festsfs.ru |
-| Backend | 127.0.0.1:3000 (Next.js), 8101 (API) |
-| БД | SQLite: bot_database.db |
-| Systemd | judges-bot, judges-api, judges-web |
-| Unix user | root |
-| Интеграции | — |
-
-### Расположение на сервере
-
-| Параметр | Значение |
-|----------|----------|
-| Путь | `/root/judges_bot_v2` |
-| Домен | `festsfs.ru` |
-| Порт backend | `3000 (Next.js), 8101 (API)` |
-| Systemd | `judges-bot, judges-api, judges-web` |
-| Пользователь | `root` |
-| БД | `SQLite: bot_database.db` |
-
----
+Рабочее размещение MainStream — `/opt/judges_bot_v2`. Основной домен — `festsfs.ru`.
+Перед выпуском сверяйте фактические юниты и пути на узле. Файлы в `deploy/` служат шаблонами.
 
 ## Ключевые возможности
 
-# Pirates [![Coverage][codecov-badge]][codecov-link]
-
-### Properly hijack require
-
-This library allows to add custom require hooks, which do not interfere with other require hooks.
-
-This library only works with commonJS.
-
-[codecov-badge]: https://img.shields.io/codecov/c/github/danez/pirates/master.svg?style=flat "codecov"
-[codecov-link]: https://codecov.io/gh/danez/pirates "codecov"
-
-## Why?
-
-Two reasons:
-1. Babel and istanbul were breaking each other.
-2. Everyone seemed to re-invent the wheel on this, and everyone wanted a solution that was DRY, simple, easy to use,
-and made everything Just Work™, while allowing multiple require hooks, in a fashion similar to calling `super`.
-
-For some context, see [the Babel issue thread][] which started this all, then [the nyc issue thread][], where
-discussion was moved (as we began to discuss just using the code nyc had developed), and finally to [#1][issue-1]
-where discussion was finally moved.
-
-[the Babel issue thread]: https://github.com/babel/babel/pull/3062 "Babel Issue Thread"
-[the nyc issue thread]: https://github.com/bcoe/nyc/issues/70 "NYC Issue Thread"
-[issue-1]: https://github.com/danez/pirates/issues/1 "Issue #1"
-
-## Installation
-
-    npm install --save pirates
-
-## Usage
-
-Using pirates is really easy:
-```javascript
-// my-module/register.js
-const addHook = require('pirates').addHook;
-// Or if you use ES modules
-// import { addHook } from 'pirates';
-
-function matcher(filename) {
-  // Here, you can inspect the filename to determine if it should be hooked or
-  // not. Just return a truthy/falsey. Files in node_modules are automatically ignored,
-  // unless otherwise specified in options (see below).
-
-  // TODO: Implement your logic here
-  return true;
-}
-
-const revert = addHook(
-  (code, filename) => code.replace('@@foo', 'console.log(\'foo\');'),
-  { exts: ['.js'], matcher }
-);
-
-// And later, if you want to un-hook require, you can just do:
-revert();
-```
-
-## API
-
-### pirates.addHook(hook, [opts={ [matcher: true], [exts: ['.js']], [ignoreNodeModules: true] }]);
-Add a require hook. `hook` must be a function that takes `(code, filename)`, and returns the modified code. `opts` is
-an optional options object. Available options are: `matcher`, which is a function that accepts a filename, and
-returns a truthy value if the file should be hooked (defaults to a function that always returns true), falsey if
-otherwise; `exts`, which is an array of extensions to hook, they should begin with `.` (defaults to `['.js']`);
-`ignoreNodeModules`, if true, any file in a `node_modules` folder wont be hooked (the matcher also wont be called),
-if false, then the matcher will be called for any files in `node_modules` (defaults to true).
-
-
-## Projects that use Pirates
-
-See the [wiki page](https://github.com/danez/pirates/wiki/Projects-using-Pirates). If you add Pirates to your project,
-(And you should! It works best if everyone uses it. Then we can have a happy world full of happy require hooks!), please
-add yourself to the wiki.
-
----
+Судья регистрирует профиль через Telegram, привязывает почту, подаёт и отменяет заявки,
+подтверждает получение вознаграждения. Администратор управляет календарём, утверждает
+назначения и выгружает статистику. Банковских переводов приложение не совершает.
 
 ## Архитектура
 
-## 1.1 Описание продукта
-
-**Judges Bot v2** — Экосистема для судей: Telegram-бот, FastAPI, Next.js веб-портал, заявки, выплаты.
-
-Система является частью экосистемы **ФФКМ** и развёрнута на production-сервере:
-
-| | |
-|--|--|
-| Сервер | xkvlorcrjx (45.12.237.105, Beget VPS) |
-| ОС | Ubuntu 22.04.5 LTS |
-| URL | https://festsfs.ru |
-| Backend | 127.0.0.1:3000 (Next.js), 8101 (API) |
-| БД | SQLite: bot_database.db |
-| Systemd | judges-bot, judges-api, judges-web |
-| Unix user | root |
-| Интеграции | — |
-
-## 1.2
-
-```
-Интернет → nginx (443) → 127.0.0.1:3000 (Next.js) → systemd (judges-bot, judges-api, judges-web)
-```
-
----
+- `judges-api` обслуживает `/api/v1` через FastAPI на локальном порту 8101.
+- `judges-web` запускает Next.js standalone на локальном порту 3000.
+- `judges-bot` получает обновления через polling, обрабатывает очередь уведомлений и планирует напоминания.
+- API и бот используют одну SQLite с WAL. Общие правила назначения и отмены находятся в
+  `services/registrations.py`, журнал доставки в `services/delivery.py`. При перезапуске
+  бота незавершённый диалог безопасно начинают заново с `/start`.
 
 ## Технологический стек
 
-ЗАВИСИМОСТИ И СТЕК
-
-## 2.1 Python зависимости
-
-```
-SQLAlchemy
-aiogram
-aiosqlite
-alembic
-apscheduler
-bcrypt>=4.0.0,<4.1.0
-fastapi
-openpyxl
-passlib
-python-dotenv
-python-jose
-pytz
-uvicorn
-```
-
-## 2.2 JavaScript зависимости
-
-```json
-{
-  "dependencies": {
-    "next": "^14.2.0",
-    "react": "^18.2.0",
-    "react-dom": "^18.2.0",
-    "@radix-ui/react-slot": "^1.0.2",
-    "@radix-ui/react-label": "^2.0.2",
-    "@radix-ui/react-dialog": "^1.0.5",
-    "@radix-ui/react-dropdown-menu": "^2.0.6",
-    "@radix-ui/react-avatar": "^1.0.4",
-    "@radix-ui/react-separator": "^1.0.3",
-    "@radix-ui/react-tabs": "^1.0.4",
-    "@radix-ui/react-toast": "^1.1.5",
-    "class-variance-authority": "^0.7.0",
-    "clsx": "^2.1.0",
-    "lucide-react": "^0.400.0",
-    "tailwind-merge": "^2.2.0"
-  },
-  "devDependencies": {
-    "tailwindcss-animate": "^1.0.7",
-    "@types/node": "^20",
-    "@types/react": "^18",
-    "@types/react-dom": "^18",
-    "autoprefixer": "^10.0.1",
-    "eslint": "^8",
-    "eslint-config-next": "^14.2.0",
-    "postcss": "^8",
-    "tailwindcss": "^3.4.1",
-    "typescript": "^5"
-  }
-}
-```
-
----
-
----
+Python 3.11, aiogram 2, SQLAlchemy 1.4, Alembic, FastAPI. Версии Python-пакетов приведены в
+`requirements.txt`. Для портала используйте Node.js 22, Next.js 16 и React 19. Точные версии
+сборки зафиксированы в `web/package-lock.json`.
 
 ## Структура репозитория
 
-```
-.
-./backups
-./api
-./api/schemas
-./api/schemas/__pycache__
-./api/__pycache__
-./api/routers
-./api/routers/__pycache__
-./backup_20260318_123846
-./.cursor
-./.cursor/skills
-./.cursor/skills/judges-bot-v2
-./alembic
-./alembic/__pycache__
-./alembic/versions
-./alembic/versions/__pycache__
-./tests
-./__pycache__
-./handlers
-./handlers/__pycache__
-./web
-./web/.next
-./web/.next/standalone
-./web/.next/types
-./web/.next/server
-./web/.next/static
-./web/.next/cache
-./web/src
-./web/src/components
-./web/src/lib
-./web/src/app
-./web/scripts
-./web/node_modules
-./web/node_modules/pirates
-./web/node_modules/update-browserslist-db
-./web/node_modules/reflect.getprototypeof
-./web/node_modules/node-exports-info
-./web/node_modules/imurmurhash
-./web/node_modules/@eslint
-./web/node_modules/didyoumean
-./web/node_modules/@rushstack
-./web/node_modules/tailwind-merge
-./web/node_modules/levn
-./web/node_modules/available-typed-arrays
-./web/node_modules/json-schema-traverse
-./web/node_modules/optionator
-./web/node_modules/lodash.merge
-./web/node_modules/client-only
-./web/node_modules/get-intrinsic
-./web/node_modules/sucrase
-./web/node_modules/string.prototype.includes
-./web/node_modules/eslint-plugin-import
-./web/node_modules/prelude-ls
-./web/node_modules/jiti
-./web/node_modules/is-weakset
-./web/node_modules/is-string
-./web/node_modules/tailwindcss-animate
-./web/node_modules/espree
-./web/node_modules/fastq
-./web/node_modules/gopd
-./web/node_modules/eslint-import-resolver-typescript
-./web/node_modules/signal-exit
-./web/node_modules/json5
-./web/node_modules/unbox-primitive
-./web/node_modules/is-async-function
-./web/node_modules/autoprefixer
-./web/node_modules/concat-map
-./web/node_modules/is-typed-array
-./web/node_modules/esutils
-./web/node_modules/side-channel-map
-./web/node_modules/iterator.prototype
-./web/node_modules/@emnapi
-./web/node_modules/stable-hash
-./web/node_modules/clsx
-./web/node_modules/get-nonce
-./web/node_modules/import-fresh
-./web/node_modules/is-glob
-./web/node_modules/js-tokens
-./web/node_modules/path-exists
-./web/node_modules/napi-postinstall
-```
-
-Полный каталог: [reference.md § Часть III](.cursor/skills/judges-bot-v2/reference.md)
-
----
+- `main.py`, `handlers/`, `keyboards.py`, `states.py` — диспетчер и диалоги.
+- `api/routers/` — маршруты кабинета. `web/src/` — интерфейс.
+- `models.py`, `database.py`, `alembic/versions/` — модель и версии схемы.
+- `services/` — общие команды, отчёты и отправки. `tests/` — тесты.
 
 ## API
 
-И МАРШРУТЫ (ПОЛНЫЙ РЕЕСТР)
+Текущие маршруты регистрирует `api/__init__.py`. В изолированном экземпляре
+проверьте `/openapi.json`. Основной префикс — `/api/v1`.
 
-Всего: **35** endpoints
-
-```
-POST /broadcast  ← `api/routers/admin.py`
-GET /registrations  ← `api/routers/admin.py`
-GET /registrations/refusals-stats  ← `api/routers/admin.py`
-POST /registrations/{registration_id}/approve  ← `api/routers/admin.py`
-POST /registrations/{registration_id}/reject  ← `api/routers/admin.py`
-GET /users  ← `api/routers/admin.py`
-PATCH /users/{user_id}  ← `api/routers/admin.py`
-GET /tournaments  ← `api/routers/admin.py`
-POST /tournaments  ← `api/routers/admin.py`
-PATCH /tournaments/{tournament_id}  ← `api/routers/admin.py`
-GET /earnings  ← `api/routers/admin.py`
-PATCH /earnings/payment/{payment_id}  ← `api/routers/admin.py`
-POST /earnings/request  ← `api/routers/admin.py`
-DELETE /tournaments/{tournament_id}  ← `api/routers/admin.py`
-POST /request-code  ← `api/routers/auth.py`
-POST /verify-code  ← `api/routers/auth.py`
-POST /login  ← `api/routers/auth.py`
-POST /set-password  ← `api/routers/auth.py`
-POST /change-password  ← `api/routers/auth.py`
-GET /month  ← `api/routers/exports.py`
-GET /year  ← `api/routers/exports.py`
-GET /earnings/my/payments  ← `api/routers/payments.py`
-GET /earnings/my/detail  ← `api/routers/payments.py`
-GET /earnings/my/summary  ← `api/routers/payments.py`
-POST /earnings/my/confirm  ← `api/routers/payments.py`
-POST /earnings/my/correct  ← `api/routers/payments.py`
-GET /my  ← `api/routers/registrations.py`
-DELETE /{registration_id}  ← `api/routers/registrations.py`
-GET /{tournament_id}/approved-judges  ← `api/routers/tournaments.py`
-GET /{tournament_id}  ← `api/routers/tournaments.py`
-GET /me  ← `api/routers/users.py`
-PATCH /me  ← `api/routers/users.py`
-```
-
----
-
----
+При создании турнира и рассылке портал передаёт `command_id`. Если запрос завершился
+без ответа, повторите действие с теми же данными в этой же вкладке. До подтверждения
+в хранилище вкладки остаются только отпечаток и ключ команды. Состояние рассылки
+доступно инициатору по `GET /api/v1/admin/broadcast/{event_id}`.
 
 ## База данных
 
@@ -375,103 +89,54 @@ SQLite: bot_database.db
 
 ## Установка и разработка
 
-### Требования
-
-- Python 3.10+ / Node.js 18+ (см. проект)
-- SQLite / PostgreSQL (см. конфиг)
-- nginx (production)
-
-### Локальный запуск
+В отдельной копии без рабочего `.env` и пользовательских файлов из корня проекта
+подготовьте виртуальное окружение и задайте тестовые переменные окружения.
+Используйте временную SQLite, отдельный тестовый токен, числовые тестовые
+`ADMIN_IDS` и `CHANNEL_ID`, независимый `JWT_SECRET` длиной от 32 символов.
 
 ```bash
-git clone <repo>
-cd judges_bot_v2
-cp env.example .env   # настроить
-python3 -m venv venv && source venv/bin/activate
-pip install -r requirements.txt
-# или: cd backend && pip install -r requirements.txt
-# Frontend: cd frontend && npm ci && npm run dev
+python3.11 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt pytest httpx
+python -m pytest -q
+(cd web && npm ci && npm run lint && node --experimental-strip-types --test scripts/commands.test.mjs && npm run build)
 ```
 
----
+Бот для локальной разработки запускается через `python -m main` только с отдельным
+тестовым ботом. На чистой тестовой БД он создаёт таблицы моделей. Для сквозного теста
+ограничений используйте миграцию на синтетической копии схемы 0006, как в
+`tests/test_festival_integrity.py`. Запустите API в отдельном терминале командой
+`python -m uvicorn api.main:app --host 127.0.0.1 --port 8101`.
+В каталоге `web/` задайте `NEXT_PUBLIC_API_URL=http://127.0.0.1:8101` перед
+`npm run dev`. Для размещения под общим доменом оставьте значение пустым.
+По окончании остановите локальные процессы через Ctrl+C.
 
 ## Деплой на production
 
-ОПЕРАЦИИ
+Подробная последовательность для профиля `festivals` и проверка восстановления приведены в
+[части XI reference.md](.cursor/skills/judges-bot-v2/reference.md).
 
-## Деплой
-```bash
-cd /root/judges_bot_v2
-git pull
-# pip install / npm ci / build / migrate
-systemctl restart judges-bot
-systemctl restart judges-api
-systemctl restart judges-web
-```
-
-## Диагностика
-```bash
-systemctl status judges-bot
-systemctl status judges-api
-systemctl status judges-web
-journalctl -u judges-bot -n 200 --no-pager
-curl -s http://127.0.0.1:<port>/health
-```
-
-## Бэкапы
-- Cron 04:00: `/usr/local/sbin/ffkm-project-backups.sh`
-- Лог: `/var/log/ffkm-project-backups.log`
-
----
-
-### ТЗ сервера
-
-# ТЗ: размещение на сервере — Judges Bot v2
-
-## Назначение
-Система для работы судей фигурного катания: Telegram-бот на **aiogram**, публичное **веб-приложение (Next.js)** и **REST API (FastAPI)** для сайта и интеграций. Обработка заявок/турниров, уведомления, выплаты судьям (см. код в `handlers/`, `api/`, БД SQLite).
-
-## Путь на сервере
-`/root/judges_bot_v2`
-
-## Systemd-сервисы
-| Юнит | Роль |
-|------|------|
-| `judges-bot.service` | Telegram-бот: `venv/bin/python -m main` |
-| `judges-api.service` | FastAPI: `uvicorn api.main:app --host 0.0.0.0 --port 8101` |
-| `judges-web.service` | Next.js standalone: `node .next/standalone/server.js`, `PORT=3000` |
-
-## Сеть и домены
-- **Публичный сайт/API (nginx):** `festsfs.ru`, `www.festsfs.ru` → HTTPS.
-  - `/` → прокси на `127.0.0.1:3000` (фронт).
-  - `/api/` → прокси на `127.0.0.1:8101` (бэкенд).
-- Конфиг nginx: `/etc/nginx/sites-available/judges` → `sites-enabled/judges`.
-
-⚠️ API слушает **0.0.0.0:8101** — снаружи доступ ограничен firewall/nginx; желательно в будущем привязать только к localhost и проксировать только через nginx.
-
-## Данные и конфигурация
-- SQLite: **`bot_database.db`** (рабочая БД), лог **`bot.log`**, см. также `database.py`, `models.py`.
-- Секреты и токены: **`.env`** в корне (не коммитить). Для веба — при необходимости `web/.env.local`.
-- Alembic: `alembic/`, `alembic.ini` для миграций.
-
-## Логи и диагностика
-```bash
-journalctl -u judges-bot.service -f
-journalctl -u judges-api.service -f
-journalctl -u judges-web.service -f
-nginx -t && systemctl reload nginx
-```
-
-## Зависимости от инфраструктуры
-- Отдельная БД PostgreSQL сервера **не требуется** (SQLite).
-- Nginx для TLS и маршрутизации.
-
-
----
+1. Сверьте репозиторий, ревизию, расположение SQLite и модель служб. Подготовьте
+   артефакт standalone со статикой на совместимой платформе и сохраните предыдущую сборку.
+2. Перед изменениями проверьте свежую согласованную резервную копию и её восстановление.
+   В окно обслуживания остановите процессы записи и сравните контрольные агрегаты.
+3. Для существующей схемы `0006_remove_tournament_budgets` после проверки миграции
+   на изолированной копии выполните `python -m alembic upgrade 0007_festival_integrity`.
+   Дубли пар требуют разбирательства. Миграция сохраняет обнаруженные исторические
+   ссылки отмен на отсутствующие турниры. Сравните результат `PRAGMA foreign_key_check`
+   до и после, убедитесь в неизменности числа строк и целостности SQLite.
+4. Обновите API, бот, standalone и установленный скрипт `judges-vpn-health`.
+   Проверьте состояния служб, загрузку страницы входа и её JS/CSS, отказ входа без
+   авторизации, свежесть polling и очередь отправок. Исход `unknown` требует ручной
+   сверки с провайдером. Повторять всю рассылку при таком исходе нельзя.
+5. Если нужен откат, верните предыдущие приложение и сборку. Оставьте новые таблицы
+   и журнал в сохранности. Отдельно сверьте очередь перед возобновлением отправок.
+   Восстановление поверх более новых данных без согласованного плана исключено.
 
 ## Конфигурация (.env)
 
-Переменные — в `env.example`. **Никогда не коммитить `.env`.**
+Для API и бота задайте `BOT_TOKEN`, `ADMIN_IDS`, `CHANNEL_ID`, `DATABASE_URL` и `JWT_SECRET`.
+Публичные параметры сайта перечислены в `web/.env.example`. **Никогда не коммитить `.env`.**
 
 На production: `chmod 600 .env`
 
@@ -486,35 +151,23 @@ journalctl -u judges-bot -f
 systemctl status judges-bot judges-api judges-web
 ```
 
-Prometheus exporters на сервере: node_exporter, nginx_exporter, postgres_exporter.
-
----
-
 ## Бэкапы
 
-- **Расписание:** ежедневно 04:00 MSK
-- **Скрипт:** `/usr/local/sbin/ffkm-project-backups.sh`
-- **Лог:** `/var/log/ffkm-project-backups.log`
-- **Ротация:** 7 дней
-
----
+Проверьте состояние `ffkm-project-backup-festivals.timer` и результат восстановления
+последнего комплекта. При работающей SQLite используйте согласованный снимок с учётом
+WAL. Для тренировки восстановления используйте отдельное окружение без исходящего Telegram
+и SMTP. Перед включением отправок проверьте зависшие и неоднозначные исходы.
 
 ## Безопасность
 
-- Backend слушает только `127.0.0.1`
-- SSL через Let's Encrypt (certbot)
-- UFW + Fail2ban на сервере
-- `.env` права 600
-- nginx блокирует `/.env`, `/.git`
-- Аудит: `/root/server_audit_report_2026-06-10.docx`
-
----
+Храните конфигурацию вне Git, ограничьте чтение служебной учётной записью, используйте
+отдельные токены для тестов. Не публикуйте журналы и выгрузки.
 
 ## Интеграции
 
-—
-
----
+Telegram Bot API, почтовый сервер SMTP, контроль транспорта через таймер
+`judges-vpn-health`. После неудачного восстановления VPN прокси запускается только при
+активном транспорте. При `recovery_failed` проверка завершается с кодом 1.
 
 ## Документация
 
@@ -530,7 +183,9 @@ Prometheus exporters на сервере: node_exporter, nginx_exporter, postgre
 
 ---
 
-## Детальный анализ файлов (выдержка)
+## Историческая справка о предыдущей версии
+
+Ниже приведён архивный снимок структуры. Он не определяет актуальные команды, расположение файлов и порядок запуска.
 
 ### Файл: `README.md`
 

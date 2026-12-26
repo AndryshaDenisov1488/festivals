@@ -1,5 +1,4 @@
 # database.py — ПОЛНЫЙ ФАЙЛ
-import os
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 from urllib.parse import urlparse
@@ -30,6 +29,7 @@ if IS_SQLITE:
     @event.listens_for(engine, "connect")
     def _set_sqlite_pragma(dbapi_connection, connection_record):
         cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys = ON;")
         # ждём блокировку до 5 сек, чтобы реже ловить "database is locked"
         cursor.execute("PRAGMA busy_timeout = 5000;")
         # журнал в WAL — меньше конфликтов чтения/записи
