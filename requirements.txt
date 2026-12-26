@@ -1,5 +1,6 @@
 aiogram==2.25.1
 SQLAlchemy==1.4.46
+psycopg2-binary==2.9.13
 aiosqlite==0.19.0
 python-dotenv==1.0.0
 apscheduler==3.10.4

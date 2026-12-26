@@ -13,7 +13,7 @@ from sqlalchemy import and_, func
 import pytz
 
 from models import JudgePayment, User, Tournament, Registration, RegistrationStatus
-from database import SessionLocal
+from database import SessionLocal, year_month
 from services.registrations import has_financial_history, next_id, serialize_writes
 from utils.action_logger import get_action_logger, ActionType
 
@@ -577,7 +577,7 @@ class PaymentSystem:
             
             # Заработок по месяцам
             monthly_earnings = session.query(
-                func.strftime('%Y-%m', Tournament.date).label('month'),
+                year_month(Tournament.date).label('month'),
                 func.sum(JudgePayment.amount).label('total_amount'),
                 func.count(JudgePayment.payment_id).label('tournaments_count')
             ).join(JudgePayment).filter(
@@ -586,7 +586,7 @@ class PaymentSystem:
                     JudgePayment.is_paid == True,
                     JudgePayment.amount.isnot(None)
                 )
-            ).group_by(func.strftime('%Y-%m', Tournament.date)).order_by('month').all()
+            ).group_by(year_month(Tournament.date)).order_by('month').all()
             
             return {
                 'total_tournaments': total_tournaments,

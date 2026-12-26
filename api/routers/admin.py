@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy import func, and_
 from services.registrations import Conflict, decide, remove_tournament, serialize_writes
-from database import SessionLocal
+from database import SessionLocal, year_month
 from models import User, Tournament, Registration, RegistrationStatus, JudgePayment, RegistrationCancellation
 from config import ADMIN_IDS, MAX_JUDGES_PER_TOURNAMENT, BOT_TOKEN
 from services.telegram_bot import telegram_bot
@@ -243,7 +243,7 @@ def admin_registration_refusals_stats(
 
         month_rows = (
             db.query(
-                func.strftime('%Y-%m', RegistrationCancellation.cancelled_at).label('month_key'),
+                year_month(RegistrationCancellation.cancelled_at).label('month_key'),
                 func.count(RegistrationCancellation.cancellation_id).label('cnt'),
             )
             .filter(approved_filter)

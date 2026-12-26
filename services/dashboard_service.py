@@ -9,7 +9,7 @@ from datetime import date, timedelta
 from typing import Dict, List, Any
 from sqlalchemy import func, and_
 
-from database import SessionLocal
+from database import SessionLocal, year_month
 from models import NotificationDelivery, User, Tournament, Registration, RegistrationStatus, JudgePayment, RegistrationCancellation
 from utils.registration_cancellation import (
     season_cancellation_filter,
@@ -131,7 +131,7 @@ class DashboardService:
             
             # Популярный день недели
             popular_day = self.session.query(
-                func.strftime('%w', Tournament.date).label('weekday'),
+                func.extract('dow', Tournament.date).label('weekday'),
                 func.count(Tournament.tournament_id).label('count')
             ).filter(
                 Tournament.date.between(current_season_start, self._get_current_season_end())
@@ -233,7 +233,7 @@ class DashboardService:
             
             # Самый активный день недели
             popular_day = self.session.query(
-                func.strftime('%w', Tournament.date).label('weekday'),
+                func.extract('dow', Tournament.date).label('weekday'),
                 func.count(Registration.registration_id).label('count')
             ).join(Registration).filter(
                 Tournament.date.between(month_start, get_today())
@@ -388,7 +388,7 @@ class DashboardService:
             responsibility_label = get_responsibility_label(season_refusal_pct)
 
             month_rows = self.session.query(
-                func.strftime('%Y-%m', RegistrationCancellation.cancelled_at).label('month_key'),
+                year_month(RegistrationCancellation.cancelled_at).label('month_key'),
                 func.count(RegistrationCancellation.cancellation_id).label('cnt')
             ).filter(approved_filter).group_by('month_key').all()
 

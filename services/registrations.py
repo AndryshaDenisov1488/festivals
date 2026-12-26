@@ -20,6 +20,10 @@ def serialize_writes(db: Session):
     # Получаем резерв записи до первого SELECT, включая проверку лимита.
     if db.get_bind().dialect.name == "sqlite":
         db.execute(text("BEGIN IMMEDIATE"))
+    elif db.get_bind().dialect.name == "postgresql":
+        # Единый порядок проверок количества мест, повторов и смены статусов
+        # у API и бота. Блокировка снимается при COMMIT или ROLLBACK.
+        db.execute(text("SELECT pg_advisory_xact_lock(1162167636, 8)"))
 
 
 def next_id(db, column, historical_column=None):
@@ -28,6 +32,13 @@ def next_id(db, column, historical_column=None):
     if not counter:
         counter = IdentifierSequence(name=column.key, last_id=0)
         db.add(counter)
+    if db.get_bind().dialect.name == "postgresql":
+        counter.last_id = db.execute(
+            text("SELECT nextval(pg_get_serial_sequence(:table_name, :column_name))"),
+            {"table_name": column.class_.__tablename__, "column_name": column.key},
+        ).scalar_one()
+        db.flush([counter])
+        return counter.last_id
     previous = db.query(func.max(column)).scalar() or 0
     if historical_column is not None:
         previous = max(previous, db.query(func.max(historical_column)).scalar() or 0)

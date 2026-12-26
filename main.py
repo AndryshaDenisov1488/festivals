@@ -13,7 +13,7 @@ from aiogram.dispatcher.handler import CancelHandler
 from aiogram.dispatcher.middlewares import BaseMiddleware
 
 from config import BOT_TOKEN, TELEGRAM_PROXY
-from database import engine, SessionLocal
+from database import engine, SessionLocal, require_runtime_schema, IS_SQLITE
 from models import Base, User
 from utils.error_monitor import init_error_monitor, get_error_monitor
 from utils.action_logger import init_action_logger
@@ -91,7 +91,8 @@ logger = logging.getLogger(__name__)
 
 # ========== База ==========
 from sqlalchemy import inspect
-if not inspect(engine).has_table("users"):
+require_runtime_schema()
+if IS_SQLITE and not inspect(engine).has_table("users"):
     Base.metadata.create_all(bind=engine)
 elif not all(inspect(engine).has_table(table) for table in ("identifier_sequences", "notification_deliveries", "notification_batches")):
     raise RuntimeError("Требуется установка миграции 0007_festival_integrity до запуска бота.")

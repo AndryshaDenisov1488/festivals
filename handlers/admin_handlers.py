@@ -1045,7 +1045,7 @@ async def admin_earnings_yearly(callback_query: types.CallbackQuery):
         # Получаем все годы, в которых есть оплаченные турниры
         from sqlalchemy import func
         years = session.query(
-            func.strftime('%Y', Tournament.date).label('year')
+            func.extract('year', Tournament.date).label('year')
         ).join(
             JudgePayment, Tournament.tournament_id == JudgePayment.tournament_id
         ).filter(
@@ -1427,7 +1427,7 @@ async def process_earnings_year(callback_query: types.CallbackQuery):
         ).filter(
             and_(
                 JudgePayment.is_paid == True,
-                func.strftime('%Y', Tournament.date) == str(selected_year),
+                func.extract('year', Tournament.date) == int(selected_year),
                 JudgePayment.amount.isnot(None)
             )
         ).group_by(User.user_id).order_by(func.sum(JudgePayment.amount).desc()).all()

@@ -47,11 +47,13 @@ except ValueError as e:
     print("Проверьте файл .env и убедитесь, что все переменные установлены.")
     raise
 
-# Настройки базы данных
-# Абсолютный путь — бот и API всегда используют одну и ту же БД
-_PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
-_DEFAULT_DB_PATH = os.path.join(_PROJECT_ROOT, "bot_database.db").replace("\\", "/")
-DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{_DEFAULT_DB_PATH}")
+# В рабочем каталоге запрещён автоматический откат на SQLite, включая запуск служебных скриптов.
+DATABASE_URL = os.environ.get("DATABASE_URL")
+if not DATABASE_URL:
+    raise RuntimeError("Укажите DATABASE_URL. Для тестов используйте отдельное хранилище.")
+if (os.path.dirname(os.path.realpath(__file__)) == "/opt/judges_bot_v2" and
+        DATABASE_URL != "postgresql+psycopg2://judges@/festivals?host=/var/run/postgresql&port=5432"):
+    raise RuntimeError("На сервере требуется локальная PostgreSQL festivals и роль judges.")
 
 # Другие настройки
 MAX_JUDGES_PER_TOURNAMENT = 15  # По умолчанию 15 судей

@@ -1,9 +1,11 @@
 from sqlalchemy.ext.declarative import declarative_base
-from sqlalchemy import Column, Integer, String, ForeignKey, Date, Index, Float, DateTime, Boolean, CheckConstraint
+from sqlalchemy import Column, Integer, BigInteger, String, ForeignKey, Date, Index, Float, DateTime, Boolean, CheckConstraint
 from sqlalchemy.orm import relationship
 from datetime import datetime, timezone
 
 Base = declarative_base()
+# SQLite требует ровно INTEGER для автонумерации. Telegram ID могут превышать int32.
+ID = BigInteger().with_variant(Integer, "sqlite")
 
 # Возможные статусы заявки
 class RegistrationStatus:
@@ -14,7 +16,7 @@ class RegistrationStatus:
 class User(Base):
     __tablename__ = 'users'
 
-    user_id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(ID, primary_key=True, index=True)
     first_name = Column(String(50), nullable=False)
     last_name = Column(String(50), nullable=False)
     function = Column(String(100), nullable=False)
@@ -42,7 +44,7 @@ class User(Base):
 class Tournament(Base):
     __tablename__ = 'tournaments'
 
-    tournament_id = Column(Integer, primary_key=True, index=True)
+    tournament_id = Column(ID, primary_key=True, index=True)
     month = Column(String(20), nullable=False)  # Название месяца (например, "Январь", "Февраль" и т.д.)
     date = Column(Date, nullable=False)     # Дата турнира
     name = Column(String(200), nullable=False)   # Название турнира
@@ -60,9 +62,9 @@ class Tournament(Base):
 class Registration(Base):
     __tablename__ = 'registrations'
 
-    registration_id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey('users.user_id'), nullable=False)
-    tournament_id = Column(Integer, ForeignKey('tournaments.tournament_id', ondelete='CASCADE'), nullable=False)
+    registration_id = Column(ID, primary_key=True, index=True)
+    user_id = Column(ID, ForeignKey('users.user_id'), nullable=False)
+    tournament_id = Column(ID, ForeignKey('tournaments.tournament_id', ondelete='CASCADE'), nullable=False)
     status = Column(String, default=RegistrationStatus.PENDING, nullable=False)
 
     user = relationship("User", back_populates="registrations")
@@ -79,10 +81,10 @@ class Registration(Base):
 class RegistrationCancellation(Base):
     __tablename__ = 'registration_cancellations'
 
-    cancellation_id = Column(Integer, primary_key=True, index=True)
-    registration_id = Column(Integer, nullable=False)
-    user_id = Column(Integer, ForeignKey('users.user_id'), nullable=False)
-    tournament_id = Column(Integer, ForeignKey('tournaments.tournament_id', ondelete='CASCADE'), nullable=False)
+    cancellation_id = Column(ID, primary_key=True, index=True)
+    registration_id = Column(ID, nullable=False)
+    user_id = Column(ID, ForeignKey('users.user_id'), nullable=False)
+    tournament_id = Column(ID, ForeignKey('tournaments.tournament_id', ondelete='CASCADE'), nullable=False)
     previous_status = Column(String, nullable=False)
     cancelled_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), nullable=False)
 
@@ -100,9 +102,9 @@ class JudgePayment(Base):
     """Таблица для отслеживания оплаты судей"""
     __tablename__ = 'judge_payments'
     
-    payment_id = Column(Integer, primary_key=True, index=True)
-    user_id = Column(Integer, ForeignKey('users.user_id'), nullable=False)
-    tournament_id = Column(Integer, ForeignKey('tournaments.tournament_id', ondelete='CASCADE'), nullable=False)
+    payment_id = Column(ID, primary_key=True, index=True)
+    user_id = Column(ID, ForeignKey('users.user_id'), nullable=False)
+    tournament_id = Column(ID, ForeignKey('tournaments.tournament_id', ondelete='CASCADE'), nullable=False)
     amount = Column(Float, nullable=True)  # Сумма оплаты (может быть None если не оплачено)
     is_paid = Column(Boolean, default=False, nullable=False)  # Оплачено ли
     payment_date = Column(DateTime, nullable=True)  # Дата оплаты
@@ -135,7 +137,7 @@ class IdentifierSequence(Base):
     __tablename__ = "identifier_sequences"
 
     name = Column(String(32), primary_key=True)
-    last_id = Column(Integer, nullable=False)
+    last_id = Column(ID, nullable=False)
 
 
 class NotificationBatch(Base):
@@ -144,7 +146,7 @@ class NotificationBatch(Base):
 
     event_id = Column(String(180), primary_key=True)
     fingerprint = Column(String(64), nullable=False)
-    tournament_id = Column(Integer)
+    tournament_id = Column(ID)
     payload = Column(String)
     created_at = Column(DateTime, nullable=False, default=datetime.utcnow)
 
@@ -153,7 +155,7 @@ class NotificationDelivery(Base):
     __tablename__ = "notification_deliveries"
 
     event_id = Column(String(180), ForeignKey("notification_batches.event_id"), primary_key=True)
-    recipient_id = Column(Integer, primary_key=True)
+    recipient_id = Column(ID, primary_key=True)
     channel = Column(String(12), primary_key=True)
     status = Column(String(12), nullable=False, default="queued")
     updated_at = Column(DateTime, nullable=False, default=datetime.utcnow)

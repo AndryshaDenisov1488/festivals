@@ -1,5 +1,5 @@
 # database.py — ПОЛНЫЙ ФАЙЛ
-from sqlalchemy import create_engine, event
+from sqlalchemy import String, cast, create_engine, event, func, text
 from sqlalchemy.orm import sessionmaker
 from urllib.parse import urlparse
 from config import DATABASE_URL
@@ -13,6 +13,22 @@ def _is_sqlite(url: str) -> bool:
         return url.startswith("sqlite")
 
 IS_SQLITE = _is_sqlite(DATABASE_URL)
+POSTGRES_REVISION = "0008_festivals_postgresql"
+
+
+def year_month(column):
+    """Формат YYYY-MM для DATE и UTC TIMESTAMP в обоих движках."""
+    return func.substr(cast(column, String), 1, 7)
+
+
+def require_runtime_schema():
+    """Никогда не инициализировать пустую PostgreSQL при запуске службы."""
+    if IS_SQLITE:
+        return
+    with engine.connect() as conn:
+        revision = conn.execute(text("SELECT version_num FROM public.alembic_version")).scalar_one()
+        if revision != POSTGRES_REVISION:
+            raise RuntimeError("Проверьте версию миграции базы festivals до запуска служб.")
 
 # Создаём engine
 # Важно: для SQLite — check_same_thread=False (бот + планировщик/потоки),
@@ -20,8 +36,13 @@ IS_SQLITE = _is_sqlite(DATABASE_URL)
 engine = create_engine(
     DATABASE_URL,
     pool_pre_ping=True,
-    connect_args={"check_same_thread": False} if IS_SQLITE else {},
+    connect_args={"check_same_thread": False} if IS_SQLITE else {
+        "connect_timeout": 5,
+        "options": "-c timezone=UTC -c datestyle=ISO,YMD -c search_path=public -c lock_timeout=5000",
+    },
+    hide_parameters=True,
     future=True,
+    **({} if IS_SQLITE else {"pool_size": 5, "max_overflow": 5, "pool_timeout": 10}),
 )
 
 # Для SQLite — ставим полезные PRAGMA на каждом подключении

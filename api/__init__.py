@@ -24,6 +24,8 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     def on_startup():
+        from database import require_runtime_schema
+        require_runtime_schema()
         if not SMTP_HOST or not SMTP_FROM:
             logger.warning(
                 "[SMTP] Email не настроен: SMTP_HOST и SMTP_FROM должны быть в .env. "
