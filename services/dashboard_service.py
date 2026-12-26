@@ -414,14 +414,8 @@ class DashboardService:
             }
         except Exception as e:
             logger.error(f"Ошибка при получении статистики отказов: {e}")
-            return {
-                'season_refusals': 0,
-                'season_approved_assignments': 0,
-                'season_refusal_pct': 0.0,
-                'responsibility_label': 'Нет данных',
-                'responsibility_score': 100.0,
-                'monthly': []
-            }
+            self.session.rollback()
+            return {}
 
 def get_dashboard_service() -> DashboardService:
     return DashboardService()

@@ -464,9 +464,10 @@ async def process_edit_tournament_selection(callback_query: types.CallbackQuery,
 
 
 async def process_edit_tournament_new_name(message: types.Message, state: FSMContext):
-    name = (message.text or "").strip()
-    if not name:
-        await message.answer("❌ Поле не может быть пустым. Введите название турнира:")
+    try:
+        name = delivery.tournament_name(message.text or "")
+    except Conflict as exc:
+        await message.answer(str(exc))
         return
 
     session = SessionLocal()
@@ -762,7 +763,7 @@ async def process_delete_confirm(cb: types.CallbackQuery, state: FSMContext):
             
             try:
                 remove_tournament(session, t)
-                delivery.enqueue(session, f"deleted:{tournament_id}", delivery.deleted_payload(title, month))
+                delivery.queue_deletion(session, tournament_id, title, month)
                 session.commit()
                 logger.info("Удален турнир %s", tournament_id)
 

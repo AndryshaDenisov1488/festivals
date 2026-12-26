@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '@/lib/api'
 import { beginCommand, CommandStorageError } from '@/lib/commands'
+import DeliveryReview from './DeliveryReview'
 import { Send, FileSpreadsheet, ClipboardList, Check, X, Users, Trophy, PlusCircle, Pencil, Trash2, ChevronDown, ChevronRight, Wallet, Mail } from 'lucide-react'
 import MonthFilter, { type MonthFilterValue } from '@/components/MonthFilter'
 import SeasonFilter from '@/components/SeasonFilter'
@@ -84,7 +85,7 @@ type RefusalsStatsResponse = {
   by_judge?: RefusalsJudgeStat[]
 }
 
-type BroadcastResult = { event_id: string; total: number; ok: number; fail: number; queued: number; unknown: number }
+type BroadcastResult = { event_id: string; total: number; ok: number; fail: number; queued: number; unknown: number; reviewed: number }
 
 export default function AdminPage() {
   const request = useRef<Record<string, AbortController>>({})
@@ -105,6 +106,7 @@ export default function AdminPage() {
   const [broadcastResult, setBroadcastResult] = useState<BroadcastResult | null>(null)
 
   const [registrations, setRegistrations] = useState<AdminRegistration[]>([])
+  const [decisionRevision, setDecisionRevision] = useState(0)
   const [regsLoading, setRegsLoading] = useState(false)
   const [refusalsStats, setRefusalsStats] = useState<RefusalsStatsResponse | null>(null)
   const [regsFilter, setRegsFilter] = useState<'pending' | 'approved' | 'rejected' | ''>('pending')
@@ -281,13 +283,13 @@ export default function AdminPage() {
     const requests = request.current
     const id = setTimeout(loadRegistrations, regsSearch ? 200 : 0)
     return () => { clearTimeout(id); requests.registrations?.abort() }
-  }, [token, regsFilter, regsMonthFilter, regsSearch, statsSeason, loadRegistrations])
+  }, [token, regsFilter, regsMonthFilter, regsSearch, statsSeason, loadRegistrations, decisionRevision])
 
   useEffect(() => {
     const requests = request.current
     const id = setTimeout(loadUsers, usersSearch ? 200 : 0)
     return () => { clearTimeout(id); requests.users?.abort() }
-  }, [token, usersSearch, statsSeason, loadUsers])
+  }, [token, usersSearch, statsSeason, loadUsers, decisionRevision])
 
   useEffect(() => {
     const requests = request.current
@@ -341,6 +343,7 @@ export default function AdminPage() {
   const regsByTournament = useMemo(() => {
     const map = new Map<number, { tournament_name: string; tournament_date: string; tournament_month: string; regs: AdminRegistration[] }>()
     for (const r of registrations) {
+      if (regsFilter && r.status !== regsFilter) continue
       const existing = map.get(r.tournament_id)
       if (existing) {
         existing.regs.push(r)
@@ -354,7 +357,7 @@ export default function AdminPage() {
       }
     }
     return Array.from(map.entries()).map(([tournament_id, data]) => ({ tournament_id, ...data }))
-  }, [registrations])
+  }, [registrations, regsFilter])
 
   const toggleTournamentExpand = (id: number) => {
     setExpandedTournamentIds((prev) => {
@@ -388,6 +391,7 @@ export default function AdminPage() {
       setRegistrations((prev) =>
         prev.map((x) => (x.registration_id === r.registration_id ? { ...x, status } : x))
       )
+      setDecisionRevision((n) => n + 1)
     } catch (err) {
       alert(err instanceof Error ? err.message : 'Ошибка')
     } finally {
@@ -453,8 +457,15 @@ export default function AdminPage() {
     }
   }
 
+  const validTournamentName = () => {
+    const length = Array.from(tournamentForm.name.trim()).length
+    if (length >= 3 && length <= 200) return true
+    alert('Укажите название длиной от 3 до 200 символов.')
+    return false
+  }
+
   const handleCreateTournament = async () => {
-    if (!token || !tournamentForm.name || !tournamentForm.date) return
+    if (!token || !validTournamentName() || !tournamentForm.date) return
     setCreateTournamentLoading(true)
     try {
       const command = await beginCommand('create', JSON.stringify([tournamentForm.name.trim(), tournamentForm.date]))
@@ -477,7 +488,7 @@ export default function AdminPage() {
   }
 
   const handleSaveTournament = async () => {
-    if (!token || !editingTournament) return
+    if (!token || !editingTournament || !validTournamentName()) return
     try {
       await api(`/api/v1/admin/tournaments/${editingTournament.tournament_id}`, {
         method: 'PATCH',
@@ -691,10 +702,15 @@ export default function AdminPage() {
           </button>
           {broadcastResult && (
             <p className="text-sm text-slate-600">
-              Отправлено: {broadcastResult.ok} из {broadcastResult.total}. В очереди: {broadcastResult.queued}. Ошибок: {broadcastResult.fail}. Требуют сверки: {broadcastResult.unknown}.
+              Отправлено: {broadcastResult.ok} из {broadcastResult.total}. В очереди: {broadcastResult.queued}. Ошибок: {broadcastResult.fail}. Требуют сверки: {broadcastResult.unknown}. Проверено вручную: {broadcastResult.reviewed ?? 0}.
             </p>
           )}
         </form>
+        {token && <DeliveryReview token={token} pending={broadcastResult?.unknown} onReview={(eventId) =>
+          setBroadcastResult((prev) => prev?.event_id === eventId
+            ? { ...prev, unknown: Math.max(0, prev.unknown - 1), reviewed: (prev.reviewed ?? 0) + 1 }
+            : prev)
+        } />}
       </section>
       )}
 

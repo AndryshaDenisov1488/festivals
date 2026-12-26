@@ -3,6 +3,7 @@ import asyncio
 import hashlib
 import json
 import logging
+import os
 import re
 from datetime import date, datetime, timedelta
 from html import escape
@@ -41,10 +42,14 @@ def enqueue(db, event_id, payload, recipients=None):
     db.flush()
     if recipients is None:
         recipients = db.query(User.user_id, User.email).filter(User.is_blocked.is_(False)).all()
+    has_recipients = False
     for uid, email in recipients:
+        has_recipients = True
         db.add(Delivery(event_id=event_id, recipient_id=uid, channel="telegram"))
         if payload.get("mail") and email:
             db.add(Delivery(event_id=event_id, recipient_id=uid, channel="mail"))
+    if not has_recipients:
+        batch.payload = None
     return batch, True
 
 
@@ -75,6 +80,39 @@ def counts(db, event_id):
                 .group_by(Delivery.status).all())
 
 
+def _release_finished(db, *filters):
+    """Сохраняем ключ и квитанции. Текст нужен только активным отправкам."""
+    db.flush()
+    active = db.query(Delivery).filter(
+        Delivery.event_id == Batch.event_id, Delivery.status.in_(("queued", "sending"))
+    ).exists()
+    db.query(Batch).filter(*filters, Batch.payload.isnot(None), ~active).update(
+        {"payload": None}, synchronize_session=False
+    )
+
+
+def _skip(db, entry, status="skipped"):
+    entry.status = status
+    _release_finished(db, Batch.event_id == entry.event_id)
+    db.commit()
+
+
+def _obsolete(db, batch, payload):
+    # Старые объявления о создании уже хранят ID турнира. Для старых
+    # изменений без ID соответствие нельзя устанавливать по имени.
+    if batch.tournament_id is None:
+        return "unknown" if batch.event_id.startswith(("web-change:", "bot-change:")) else None
+    event = db.get(Tournament, batch.tournament_id)
+    if not event:
+        return "skipped"
+    if "version" in payload:
+        current = payload["version"] == [event.name, event.date.isoformat(), event.month]
+    else:
+        current = payload == added_payload(event.name, f"{event.date:%d.%m.%Y}", event.month,
+                                          email=bool(payload.get("mail")))
+    return None if current else "skipped"
+
+
 def _claim(key):
     with SessionLocal() as db:
         now = datetime.utcnow()
@@ -89,10 +127,12 @@ def _claim(key):
         entry = db.get(Delivery, key)
         user = db.get(User, key[1])
         if not user or user.is_blocked or (key[2] == "mail" and not user.email):
-            entry.status = "skipped"
-            db.commit()
-            return None
-        payload = json.loads(db.get(Batch, key[0]).payload)
+            return _skip(db, entry)
+        batch = db.get(Batch, key[0])
+        payload = json.loads(batch.payload)
+        obsolete = _obsolete(db, batch, payload)
+        if obsolete:
+            return _skip(db, entry, obsolete)
         if "payment_id" in payload:
             from services.payment_system import (PAYMENT_QUIET_END_HOUR, PAYMENT_QUIET_START_HOUR,
                                                  PaymentSystem)
@@ -105,9 +145,7 @@ def _claim(key):
                 Registration.status == RegistrationStatus.APPROVED,
             ).first()
             if not payment:
-                entry.status = "skipped"
-                db.commit()
-                return None
+                return _skip(db, entry)
             if key[2] == "telegram":
                 system = PaymentSystem(None)
                 now_local = datetime.now(system._msk_timezone())
@@ -115,7 +153,9 @@ def _claim(key):
                 if not due:
                     # Ночная пауза не должна приводить к потере отложенного вопроса.
                     quiet = now_local.hour < PAYMENT_QUIET_END_HOUR or now_local.hour >= PAYMENT_QUIET_START_HOUR
-                    entry.status = "queued" if quiet else "skipped"
+                    if not quiet:
+                        return _skip(db, entry)
+                    entry.status = "queued"
                     entry.updated_at = now + timedelta(minutes=5)
                     db.commit()
                     return None
@@ -127,9 +167,7 @@ def _claim(key):
                 Registration.user_id == user.user_id, Registration.status == RegistrationStatus.APPROVED,
             ).first()
             if not valid or get_today() + timedelta(days=1) != date.fromisoformat(day):
-                entry.status = "skipped"
-                db.commit()
-                return None
+                return _skip(db, entry)
         result = payload, user.email, entry.attempts
         db.commit()
         return result
@@ -157,10 +195,8 @@ def _finish(key, status, delay=0, payload=None):
         db.query(Delivery).filter_by(
             event_id=key[0], recipient_id=key[1], channel=key[2], status="sending"
         ).update({"status": status, "updated_at": datetime.utcnow() + timedelta(seconds=delay)})
-        if status != "queued" and not db.query(Delivery).filter(
-            Delivery.event_id == key[0], Delivery.status.in_(("queued", "sending"))
-        ).first():
-            db.query(Batch).filter_by(event_id=key[0]).update({"payload": None})
+        if status != "queued":
+            _release_finished(db, Batch.event_id == key[0])
         db.commit()
     if status in ("unknown", "failed"):
         logger.warning("Требуется проверка доставки %s, канал %s, результат %s", key[0], key[2], status)
@@ -209,6 +245,9 @@ async def drain(bot, event_id=None):
         ).update({"status": "unknown", "updated_at": now}, synchronize_session=False)
         if stale:
             logger.warning("Неизвестен результат %s прерванных отправок", stale)
+            _release_finished(db, Batch.event_id.in_(db.query(Delivery.event_id).filter_by(
+                status="unknown", updated_at=now
+            )))
         query = db.query(Delivery.event_id, Delivery.recipient_id, Delivery.channel).filter(
             Delivery.status == "queued", Delivery.updated_at <= now
         )
@@ -221,11 +260,17 @@ async def drain(bot, event_id=None):
             await asyncio.sleep(0.5)
         await asyncio.gather(*(_deliver(bot, tuple(key)) for key in keys[offset:offset+10]))
 
-def create_event(db, name, day, event_id, *, email=True):
-    serialize_writes(db)
+
+def tournament_name(name):
     name = name.strip()
     if len(name) < 3 or len(name) > 200:
         raise Conflict("Укажите название длиной от 3 до 200 символов.", 400)
+    return name
+
+
+def create_event(db, name, day, event_id, *, email=True):
+    name = tournament_name(name)
+    serialize_writes(db)
     month = RUSSIAN_MONTHS[day.month - 1]
     batch, fresh = enqueue(db, event_id, added_payload(name, f"{day:%d.%m.%Y}", month, email=email))
     if not fresh:
@@ -238,6 +283,21 @@ def create_event(db, name, day, event_id, *, email=True):
     return event.tournament_id
 
 
+def _withdraw_announcements(db, tid):
+    # Текущую попытку отправки останавливать небезопасно. После RetryAfter
+    # её повтор пройдёт повторную сверку с актуальной версией турнира.
+    ids = db.query(Batch.event_id).filter(Batch.tournament_id == tid, Batch.payload.isnot(None))
+    db.query(Delivery).filter(Delivery.event_id.in_(ids), Delivery.status == "queued").update(
+        {"status": "skipped", "updated_at": datetime.utcnow()}, synchronize_session=False
+    )
+    _release_finished(db, Batch.tournament_id == tid)
+
+
+def queue_deletion(db, tid, title, month):
+    _withdraw_announcements(db, tid)
+    enqueue(db, f"deleted:{tid}", deleted_payload(title, month))
+
+
 def queue_changes(db, event_id, tournament, old, *, email=True):
     changes = []
     for label, previous, current in (
@@ -247,5 +307,33 @@ def queue_changes(db, event_id, tournament, old, *, email=True):
         if previous != current:
             changes.append(f"{label}: {previous} → {current}")
     if changes:
+        _withdraw_announcements(db, tournament.tournament_id)
         payload = changed_payload(tournament.name, f"{tournament.date:%d.%m.%Y}", changes, email=email)
-        enqueue(db, event_id, payload)
+        payload["version"] = [tournament.name, tournament.date.isoformat(), tournament.month]
+        batch, _ = enqueue(db, event_id, payload)
+        batch.tournament_id = tournament.tournament_id
+
+
+def enqueue_tomorrow(session, now_msk, *, scheduled=False):
+    """Штатная отправка в 15:00. Добор пропуска при старте только на согласованную дату."""
+    if now_msk.hour < 15 or (not scheduled and os.getenv("FESTIVAL_CATCHUP_DATE") != now_msk.date().isoformat()):
+        return
+    serialize_writes(session)
+    tomorrow = now_msk.date() + timedelta(days=1)
+    for t in session.query(Tournament).filter_by(date=tomorrow).all():
+        recipients = session.query(User.user_id, User.email).join(Registration).filter(
+            Registration.tournament_id == t.tournament_id,
+            Registration.status == RegistrationStatus.APPROVED,
+            User.is_blocked.is_(False),
+        ).all()
+        for uid, email in recipients:
+            event_id = f"tomorrow:{t.tournament_id}:{tomorrow}:{uid}"
+            if session.get(Batch, event_id):
+                continue
+            text = (f"Добрый день!\nНапоминаю, что вы утверждены судить турнир "
+                    f"<b>{t.date:%d.%m.%Y} {escape(t.name)}</b> завтра.\n"
+                    "Если ваши планы поменялись, сообщите организатору.")
+            enqueue(session, event_id, {
+                "text": text, "mail": ["tomorrow", t.name, f"{t.date:%d.%m.%Y}"],
+                "assignment": [t.tournament_id, tomorrow.isoformat()],
+            }, [(uid, email)])

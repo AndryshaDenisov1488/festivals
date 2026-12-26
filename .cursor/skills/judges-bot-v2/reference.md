@@ -169,6 +169,10 @@ uvicorn
 # ЧАСТЬ IV. API И МАРШРУТЫ (ПОЛНЫЙ РЕЕСТР)
 
 Для 0007 действуют маршруты из `api/__init__.py` и `api/routers/` под `/api/v1`.
+`GET /admin/deliveries/unknown?offset=0` возвращает до 25 квитанций на сверку.
+`POST /admin/deliveries/review` принимает `event_id`, `recipient_id`, `channel`.
+Переход из `unknown` в `reviewed` не подтверждает доставку и не повторяет её.
+При создании и редактировании название турнира содержит 3–200 символов после trim.
 POST `/admin/broadcast` и `/admin/tournaments` принимают `command_id`. При неясном результате
 повторите неизменённую команду в той же вкладке до закрытия. В sessionStorage хранятся
 только отпечаток команды и её идентификатор. Повтор с тем же идентификатором и разными
@@ -444,6 +448,10 @@ PATCH /me  ← `api/routers/users.py`
 ---
 
 # ЧАСТЬ VI. ПЕРЕМЕННЫЕ ОКРУЖЕНИЯ
+
+`FESTIVAL_CATCHUP_DATE` по умолчанию не задана. Только согласованная текущая
+дата в формате ГГГГ-ММ-ДД по Москве позволяет при старте после 15 часов
+восполнить пропущенный запуск напоминаний на завтра.
 
 | Переменная |
 |------------|
@@ -966,6 +974,9 @@ Backup reset: `/root/backups/judges/reset-20261105-preparation/`.
    Проверьте `queued`, `sending`, `sent`, `failed`, `skipped` и `unknown`. После 10 минут
    зависшее `sending` переходит в `unknown`. Такой исход требует ручной сверки. Повторять
    всю рассылку нельзя. Бот может отправлять накопленные уведомления сразу после старта.
+   Не включайте `FESTIVAL_CATCHUP_DATE` при выпуске. Квитанции после ручной сверки
+   получают `reviewed`. После завершения последней активной попытки тело задания
+   очищается, а ключ, отпечаток команды и квитанции сохраняются.
 
 ## Откат и восстановление
 
@@ -982,6 +993,10 @@ Backup reset: `/root/backups/judges/reset-20261105-preparation/`.
 ---
 
 # ЧАСТЬ XII. ПОФАЙЛОВЫЙ АНАЛИЗ
+
+`web/src/app/dashboard/admin/DeliveryReview.tsx` отображает квитанции на сверку.
+`services/delivery.py` проверяет актуальность объявлений, отзывает устаревшие
+при переносе и отмене и защищает от повторной постановки напоминаний.
 
 Изменения 0007 затрагивают обработчики бота и API, `services/dashboard_service.py`,
 `services/excel_export.py`, `services/payment_rules.py`, `services/payment_system.py`,
@@ -2565,6 +2580,8 @@ PATCH /me
 ---
 
 # ЧАСТЬ XIII. ПОЛНЫЙ ИСХОДНЫЙ КОД ВСЕХ ФАЙЛОВ
+
+Экран ручной сверки находится в [DeliveryReview.tsx](../../../web/src/app/dashboard/admin/DeliveryReview.tsx).
 
 Для 0007 источником служит текущая ревизия. Прямые ссылки на [миграцию](../../../alembic/versions/0007_festival_integrity.py),
 [правила регистраций](../../../services/registrations.py), [очередь](../../../services/delivery.py),

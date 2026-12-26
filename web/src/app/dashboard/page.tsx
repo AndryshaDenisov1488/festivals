@@ -139,28 +139,49 @@ export default function DashboardPage() {
   const [regsAll, setRegsAll] = useState<Registration[]>([])
   const [tours, setTours] = useState<Tournament[]>([])
   const [loading, setLoading] = useState(true)
+  const [unavailable, setUnavailable] = useState<string[]>([])
+  const [reload, setReload] = useState(0)
 
   useEffect(() => {
     const token = localStorage.getItem('token')
     if (!token) return
+    const controller = new AbortController()
+    let active = true
+    const timeout = setTimeout(() => controller.abort(), 15000)
+    const errors: string[] = []
+    async function load<T>(name: string, path: string, list = false) {
+      try {
+        const value = await api<T>(path, { token: token!, signal: controller.signal })
+        if (value == null || Array.isArray(value) !== list) throw new Error('Неверный формат данных')
+        return value
+      } catch {
+        errors.push(name)
+        return null
+      }
+    }
     Promise.all([
-      api<UserInfo>('/api/v1/users/me', { token }).catch(() => null),
-      api<EarningsSummary>('/api/v1/earnings/my/summary', { token }).catch(() => null),
-      api<EarningsDetail>('/api/v1/earnings/my/detail', { token }).catch(() => null),
-      api<Payment[]>('/api/v1/earnings/my/payments?future_only=false', { token }).catch(() => []),
-      api<Registration[]>('/api/v1/registrations/my?future_only=true', { token }).catch(() => []),
-      api<Registration[]>('/api/v1/registrations/my?future_only=false', { token }).catch(() => []),
-      api<Tournament[]>('/api/v1/tournaments?future_only=true', { token }).catch(() => [])
-    ]).then(([u, e, d, p, r, regsAll, t]) => {
-      setUser(u ?? null)
-      setEarnings(e ?? null)
-      setDetail(d ?? null)
-      setPayments(Array.isArray(p) ? p : [])
-      setRegs(Array.isArray(r) ? r : [])
-      setRegsAll(Array.isArray(regsAll) ? regsAll : [])
-      setTours(Array.isArray(t) ? t : [])
-    }).finally(() => setLoading(false))
-  }, [])
+      load<UserInfo>('профиль', '/api/v1/users/me'),
+      load<EarningsSummary>('сводка выплат', '/api/v1/earnings/my/summary'),
+      load<EarningsDetail>('детализация выплат', '/api/v1/earnings/my/detail'),
+      load<Payment[]>('статус выплат', '/api/v1/earnings/my/payments?future_only=false', true),
+      load<Registration[]>('предстоящие заявки', '/api/v1/registrations/my?future_only=true', true),
+      load<Registration[]>('история заявок', '/api/v1/registrations/my?future_only=false', true),
+      load<Tournament[]>('турниры', '/api/v1/tournaments?future_only=true', true)
+    ]).then(([u, e, d, p, r, all, t]) => {
+      clearTimeout(timeout)
+      if (!active) return
+      setUser(u)
+      setEarnings(e)
+      setDetail(d)
+      setPayments(p ?? [])
+      setRegs(r ?? [])
+      setRegsAll(all ?? [])
+      setTours(t ?? [])
+      setUnavailable(errors)
+      setLoading(false)
+    })
+    return () => { active = false; clearTimeout(timeout); controller.abort() }
+  }, [reload])
 
   const pendingCount = regs.filter((r) => r.status === 'pending').length
   const approvedCount = regs.filter((r) => r.status === 'approved').length
@@ -182,7 +203,8 @@ export default function DashboardPage() {
 
   if (loading) {
     return (
-      <div className="flex min-h-[50vh] items-center justify-center">
+      <div role="status" className="flex min-h-[50vh] items-center justify-center">
+        <span className="sr-only">Загрузка статистики</span>
         <div className="h-10 w-10 animate-spin rounded-full border-2 border-slate-300 border-t-slate-600" />
       </div>
     )
@@ -190,6 +212,15 @@ export default function DashboardPage() {
 
   return (
     <div className="space-y-6">
+      {unavailable.length > 0 && (
+        <div role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-900">
+          Не удалось загрузить данные ({unavailable.join(', ')}).{' '}
+          <button type="button" className="min-h-11 underline" onClick={() => {
+            setLoading(true)
+            setReload((n) => n + 1)
+          }}>Повторить</button>
+        </div>
+      )}
       {/* Header */}
       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
         <div>
@@ -236,7 +267,7 @@ export default function DashboardPage() {
         />
         <InstrumentPanel
           title="Турниров впереди"
-          value={tours.length}
+          value={unavailable.includes('турниры') ? 'Недоступно' : tours.length}
           sub="предстоящих"
           icon={Trophy}
           href="/dashboard/tournaments"
@@ -245,8 +276,8 @@ export default function DashboardPage() {
         />
         <InstrumentPanel
           title="Мои заявки"
-          value={regs.length}
-          sub={`✓ ${approvedCount} одобрено · ⏳ ${pendingCount} на рассмотрении`}
+          value={unavailable.includes('предстоящие заявки') ? 'Недоступно' : regs.length}
+          sub={unavailable.includes('предстоящие заявки') ? undefined : `✓ ${approvedCount} одобрено · ⏳ ${pendingCount} на рассмотрении`}
           icon={ClipboardList}
           href="/dashboard/registrations"
           accent="amber"
@@ -386,6 +417,7 @@ export default function DashboardPage() {
             <Target className="h-4 w-4" />
             Статус выплат
           </h2>
+          {unavailable.includes('статус выплат') ? <p>Данные недоступны</p> : (
           <div className="grid grid-cols-2 gap-4">
             <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
               <div className="flex items-center gap-2 text-emerald-700">
@@ -410,6 +442,7 @@ export default function DashboardPage() {
               <p className="mt-1 text-xs text-amber-600">Нажмите, чтобы посмотреть</p>
             </Link>
           </div>
+          )}
           <Link
             href="/dashboard/earnings"
             className="mt-4 flex items-center justify-center gap-2 rounded-lg border border-slate-200 py-2.5 text-sm text-slate-600 transition hover:border-slate-300 hover:bg-slate-50"
@@ -425,7 +458,7 @@ export default function DashboardPage() {
             <Calendar className="h-4 w-4" />
             Ближайший турнир
           </h2>
-          {nextTournament ? (
+          {unavailable.includes('предстоящие заявки') ? <p>Данные о заявках недоступны</p> : nextTournament ? (
             <div className="rounded-lg border border-cyan-200 bg-cyan-50 p-4">
               <p className="font-mono text-lg font-bold text-slate-800">
                 {nextTournament.tournament?.name ?? 'Турнир'}

@@ -101,7 +101,43 @@ def _broadcast_status(db, event_id):
         "event_id": event_id, "total": sum(counts.values()), "ok": counts.get("sent", 0),
         "queued": counts.get("queued", 0) + counts.get("sending", 0),
         "fail": counts.get("failed", 0) + counts.get("skipped", 0), "unknown": counts.get("unknown", 0),
+        "reviewed": counts.get("reviewed", 0),
     }
+
+
+@router.get("/deliveries/unknown")
+def unknown_deliveries(offset: int = Query(0, ge=0), admin: User = Depends(get_current_admin)):
+    """Квитанции для сверки по каналам. Текст сообщения не выдаётся."""
+    row = delivery.Delivery
+    with SessionLocal() as db:
+        query = db.query(row).filter(row.status == "unknown")
+        items = query.order_by(row.updated_at, row.event_id, row.recipient_id, row.channel).offset(offset).limit(25)
+        return {"total": query.count(), "items": [
+            {"event_id": item.event_id, "recipient_id": item.recipient_id, "channel": item.channel,
+             "updated_at": item.updated_at.isoformat() + "Z", "attempts": item.attempts}
+            for item in items
+        ]}
+
+
+class DeliveryReceipt(BaseModel):
+    event_id: str
+    recipient_id: int
+    channel: Literal["telegram", "mail"]
+
+
+@router.post("/deliveries/review", status_code=204)
+def review_delivery(receipt: DeliveryReceipt, admin: User = Depends(get_current_admin)):
+    """Ручная сверка не подтверждает доставку и не повторяет отправку."""
+    with SessionLocal() as db:
+        changed = db.query(delivery.Delivery).filter_by(
+            event_id=receipt.event_id, recipient_id=receipt.recipient_id,
+            channel=receipt.channel, status="unknown",
+        ).update({"status": "reviewed"}, synchronize_session=False)
+        if not changed:
+            raise HTTPException(409, "Состояние уже изменилось. Обновите список.")
+        db.commit()
+        logger.info("Delivery reviewed operator=%s event=%s recipient=%s channel=%s",
+                    admin.user_id, receipt.event_id, receipt.recipient_id, receipt.channel)
 
 
 @router.get("/broadcast/{event_id}")
@@ -547,7 +583,10 @@ async def admin_update_tournament(
             raise HTTPException(status_code=404, detail="Tournament not found")
         old_name, old_date, old_month = t.name, t.date, t.month
         if payload.name is not None:
-            t.name = payload.name.strip()
+            try:
+                t.name = delivery.tournament_name(payload.name)
+            except Conflict as exc:
+                raise HTTPException(exc.status, str(exc)) from exc
         if payload.date is not None:
             from datetime import datetime
             try:
@@ -786,7 +825,7 @@ async def admin_delete_tournament(
             remove_tournament(db, t)
         except Conflict as exc:
             raise HTTPException(exc.status, str(exc)) from exc
-        delivery.enqueue(db, f"deleted:{tournament_id}", delivery.deleted_payload(title, month))
+        delivery.queue_deletion(db, tournament_id, title, month)
         db.commit()
         return
     finally:

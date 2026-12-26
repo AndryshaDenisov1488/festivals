@@ -14,7 +14,7 @@ from aiogram.dispatcher.middlewares import BaseMiddleware
 
 from config import BOT_TOKEN, TELEGRAM_PROXY
 from database import engine, SessionLocal
-from models import Base, Registration, Tournament, RegistrationStatus, User
+from models import Base, User
 from utils.error_monitor import init_error_monitor, get_error_monitor
 from utils.action_logger import init_action_logger
 from utils.fsm_guard import get_fsm_guard
@@ -142,34 +142,13 @@ dp.middleware.setup(BlockedUserMiddleware())
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 scheduler = AsyncIOScheduler(timezone=pytz.timezone("Europe/Moscow"))
 
-async def reminder_job():
+async def reminder_job(*, scheduled=False):
     """
     Каждый день напоминаем об утверждённых на завтра турнирах.
     """
     session = SessionLocal()
     try:
-        from html import escape
-        from utils.date_utils import get_today
-        from services.registrations import serialize_writes
-        serialize_writes(session)
-        tomorrow = get_today() + datetime.timedelta(days=1)
-        for t in session.query(Tournament).filter_by(date=tomorrow).all():
-            recipients = session.query(User.user_id, User.email).join(Registration).filter(
-                Registration.tournament_id == t.tournament_id,
-                Registration.status == RegistrationStatus.APPROVED,
-                User.is_blocked.is_(False),
-            ).all()
-            for uid, email in recipients:
-                event_id = f"tomorrow:{t.tournament_id}:{tomorrow}:{uid}"
-                if session.get(delivery.Batch, event_id):
-                    continue
-                text = (f"Добрый день!\nНапоминаю, что вы утверждены судить турнир "
-                        f"<b>{t.date:%d.%m.%Y} {escape(t.name)}</b> завтра.\n"
-                        "Если ваши планы поменялись, сообщите организатору.")
-                delivery.enqueue(session, event_id, {
-                    "text": text, "mail": ["tomorrow", t.name, f"{t.date:%d.%m.%Y}"],
-                    "assignment": [t.tournament_id, tomorrow.isoformat()],
-                }, [(uid, email)])
+        delivery.enqueue_tomorrow(session, datetime.datetime.now(scheduler.timezone), scheduled=scheduled)
         session.commit()
     except Exception as e:
         logger.exception("[reminder_job] Unexpected error")
@@ -216,9 +195,10 @@ async def on_startup(_):
     # Очистка старых задач планировщика
     scheduler.remove_all_jobs()
     
-    # запуск ежедневной джобы в 15:00 Мск
+    # При старте без явного согласования на сегодня новые напоминания не ставятся.
+    await reminder_job()
     scheduler.add_job(reminder_job, trigger="cron", hour=15, minute=0,
-                      id="reminder_job", replace_existing=True)
+                      kwargs={"scheduled": True}, id="reminder_job", replace_existing=True)
     
     scheduler.add_job(payment_reminder_job, trigger="cron", hour="8-22", minute="*/5",
                       id="payment_reminder_job", replace_existing=True)

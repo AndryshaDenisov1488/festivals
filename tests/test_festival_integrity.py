@@ -466,3 +466,165 @@ def test_dashboard_scopes_current_season_and_reports_finance_failure(factory):
     for render in (_format_dashboard_message, _format_detailed_stats_message):
         report = render(data)
         assert "Финансовая статистика недоступна" in report and "0 руб." not in report
+
+
+def test_dashboard_refusals_do_not_turn_query_error_into_full_score(factory):
+    from handlers.dashboard_handlers import _format_detailed_stats_message
+    service = dashboard_service.get_dashboard_service()
+    data = asyncio.run(service.get_dashboard_data())
+    assert data["refusals"]["season_refusals"] == 0
+    with patch.object(service.session, "query", side_effect=RuntimeError("test")):
+        data["refusals"] = asyncio.run(service._get_refusals_stats())
+    for render in (_format_dashboard_message, _format_detailed_stats_message):
+        report = render(data)
+        assert "Статистика отказов недоступна" in report
+        assert "Ответственность судей" not in report
+        assert "Доля от всех одобрений" not in report
+
+
+@pytest.mark.parametrize("value", ["", "  ", " ЯЯ ", "Я" * 201])
+def test_bad_event_name_does_not_change_event_or_enqueue(factory, value):
+    actor = SimpleNamespace(user_id=1)
+    create = admin.TournamentCreateIn(command_id="n", name=value, date="2027-01-03", month="Май")
+    change = admin.TournamentUpdateIn(name=value, date="2027-01-03")
+    for action in (admin.admin_create_tournament(create, actor), admin.admin_update_tournament(1, change, actor)):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(action)
+        assert exc.value.status_code == 400
+    message = SimpleNamespace(text=value, answer=AsyncMock())
+    asyncio.run(admin_handlers.process_edit_tournament_new_name(message, AsyncMock()))
+    assert "3 до 200" in message.answer.await_args.args[0]
+    with factory() as db:
+        event = db.query(Tournament).one()
+        assert (event.name, event.date) == ("Тест", get_today())
+        assert not db.query(NotificationBatch).count()
+
+
+@pytest.mark.parametrize("length", [3, 200])
+def test_valid_event_changes_and_supersession(factory, length):
+    actor = SimpleNamespace(user_id=1)
+    name = "Я" * length
+    asyncio.run(admin.admin_update_tournament(1, admin.TournamentUpdateIn(name=f"  {name} "), actor))
+    asyncio.run(admin.admin_update_tournament(1, admin.TournamentUpdateIn(date="2027-01-03"), actor))
+    with factory() as db:
+        assert db.get(Tournament, 1).name == name
+        assert db.query(NotificationBatch).count() == 2
+        assert db.query(NotificationDelivery).filter_by(status="skipped").count() == 2
+    bot = SimpleNamespace(send_message=AsyncMock())
+    asyncio.run(delivery.drain(bot))
+    assert bot.send_message.await_count == 2
+    assert all("03.01.2027" in call.args[1] for call in bot.send_message.await_args_list)
+
+
+def test_delayed_announcement_cannot_follow_deletion(factory):
+    from aiogram.utils.exceptions import RetryAfter
+    actor = SimpleNamespace(user_id=1)
+    payload = admin.TournamentCreateIn(command_id="retry", name="Новый", date="2027-01-03", month="Май")
+    first = asyncio.run(admin.admin_create_tournament(payload, actor))
+    tid = first["tournament_id"]
+    delivered = {1: [], 2: []}
+
+    async def send(recipient, text, **kwargs):
+        if recipient == 1 and "Добавлен" in text:
+            raise RetryAfter(120)
+        delivered[recipient].append(text)
+
+    bot = SimpleNamespace(send_message=send)
+    asyncio.run(delivery.drain(bot))
+    with factory() as db:
+        assert delivery.counts(db, "web-new:1:retry") == {"sent": 1, "queued": 1}
+        assert db.get(NotificationBatch, "web-new:1:retry").payload
+    asyncio.run(admin.admin_delete_tournament(tid, actor))
+    assert asyncio.run(admin.admin_create_tournament(payload, actor)) == first
+    asyncio.run(delivery.drain(bot))
+    with factory() as db:
+        assert delivery.counts(db, "web-new:1:retry") == {"sent": 1, "skipped": 1}
+        assert db.get(NotificationBatch, "web-new:1:retry").payload is None
+        assert db.get(Tournament, tid) is None
+    assert len(delivered[1]) == 1 and "удалён" in delivered[1][0]
+    assert len(delivered[2]) == 2 and "удалён" in delivered[2][-1]
+
+
+def test_retry_of_inflight_update_rechecks_version(factory):
+    actor = SimpleNamespace(user_id=1)
+    with factory() as db:
+        db.get(User, 1).email = "test@example.invalid"
+        db.commit()
+    asyncio.run(admin.admin_update_tournament(1, admin.TournamentUpdateIn(name="Изменён"), actor))
+    with factory() as db:
+        key = (db.query(NotificationBatch).one().event_id, 1, "mail")
+    assert delivery._claim(key)
+    asyncio.run(admin.admin_delete_tournament(1, actor))
+    delivery._finish(key, "queued")
+    assert delivery._claim(key) is None
+    with factory() as db:
+        assert db.get(NotificationDelivery, key).status == "skipped"
+        assert db.get(NotificationBatch, key[0]).payload is None
+
+
+def test_empty_skipped_and_interrupted_delivery_release_payload(factory):
+    actor = SimpleNamespace(user_id=1)
+    with factory() as db:
+        delivery.enqueue(db, "empty", {"text": "test"}, [])
+        delivery.enqueue(db, "blocked", {"text": "test"}, [(1, None)])
+        delivery.enqueue(db, "interrupted", {"text": "test"}, [(2, None)])
+        db.get(User, 1).is_blocked = True
+        db.commit()
+        db.query(NotificationDelivery).filter_by(event_id="interrupted").update({
+            "status": "sending", "updated_at": datetime.utcnow() - timedelta(hours=1),
+        })
+        db.commit()
+    bot = SimpleNamespace(send_message=AsyncMock())
+    asyncio.run(delivery.drain(bot))
+    with factory() as db:
+        assert db.query(NotificationBatch).filter(NotificationBatch.payload.isnot(None)).count() == 0
+        assert delivery.counts(db, "blocked") == {"skipped": 1}
+        assert delivery.enqueue(db, "empty", {"text": "test"})[1] is False
+    page = admin.unknown_deliveries(0, actor)
+    assert page["total"] == 1 and "payload" not in page["items"][0]
+    receipt = admin.DeliveryReceipt(**page["items"][0])
+    admin.review_delivery(receipt, actor)
+    with pytest.raises(HTTPException) as exc:
+        admin.review_delivery(receipt, actor)
+    assert exc.value.status_code == 409
+    assert not admin.unknown_deliveries(0, actor)["items"]
+    asyncio.run(delivery.drain(bot))
+    bot.send_message.assert_not_awaited()
+
+
+def test_recover_missed_reminder_during_same_day_only(factory, monkeypatch):
+    now = datetime.combine(get_today(), datetime.min.time())
+    with factory() as db:
+        db.get(Tournament, 1).date = get_today() + timedelta(days=1)
+        db.add(Registration(user_id=1, tournament_id=1, status="approved"))
+        db.commit()
+        monkeypatch.delenv("FESTIVAL_CATCHUP_DATE", raising=False)
+        delivery.enqueue_tomorrow(db, now.replace(hour=17))
+        monkeypatch.setenv("FESTIVAL_CATCHUP_DATE", (get_today() - timedelta(days=1)).isoformat())
+        delivery.enqueue_tomorrow(db, now.replace(hour=17))
+        assert not db.query(NotificationBatch).count()
+        monkeypatch.setenv("FESTIVAL_CATCHUP_DATE", get_today().isoformat())
+        for hour, expected in ((14, 0), (16, 1), (23, 1)):
+            delivery.enqueue_tomorrow(db, now.replace(hour=hour))
+            db.commit()
+            assert db.query(NotificationBatch).count() == expected
+    bot = SimpleNamespace(send_message=AsyncMock())
+    asyncio.run(delivery.drain(bot))
+    with factory() as db:
+        delivery.enqueue_tomorrow(db, now.replace(hour=23))
+        db.commit()
+        assert db.query(NotificationDelivery).count() == 1
+    asyncio.run(delivery.drain(bot))
+    bot.send_message.assert_awaited_once()
+
+
+def test_daily_reminder_does_not_require_catchup(factory, monkeypatch):
+    monkeypatch.delenv("FESTIVAL_CATCHUP_DATE", raising=False)
+    with factory() as db:
+        db.get(Tournament, 1).date = get_today() + timedelta(days=1)
+        db.add(Registration(user_id=1, tournament_id=1, status="approved"))
+        db.commit()
+        now = datetime.combine(get_today(), datetime.min.time()).replace(hour=15)
+        delivery.enqueue_tomorrow(db, now, scheduled=True)
+        db.commit()
+        assert db.query(NotificationDelivery).count() == 1

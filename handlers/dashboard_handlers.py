@@ -49,6 +49,19 @@ async def show_admin_dashboard(callback_query: types.CallbackQuery):
         
         await callback_query.answer()
 
+def _format_refusals(data: dict, *, detailed: bool = False) -> str:
+    refusals = data.get("refusals")
+    if not refusals:
+        return "Статистика отказов недоступна. Нажмите «Обновить», чтобы повторить запрос.\n"
+    label = "Отказов" if detailed else "Отказов за сезон"
+    return (
+        f"   • {label}: {refusals['season_refusals']}\n"
+        f"   • Доля от всех одобрений: {refusals['season_refusal_pct']}%\n"
+        f"   • Ответственность судей: {refusals['responsibility_label']} "
+        f"({refusals['responsibility_score']} / 100)\n"
+    )
+
+
 def _format_dashboard_message(data: dict) -> str:
     """Форматирует сообщение дашборда"""
     
@@ -108,11 +121,8 @@ def _format_dashboard_message(data: dict) -> str:
     message += f"   • Популярный день: {activity.get('popular_day', '—')}\n\n"
 
     # Отказы судей после одобрения
-    refusals = data.get('refusals', {})
     message += f"🚫 <b>ОТКАЗЫ ПОСЛЕ ОДОБРЕНИЯ:</b>\n"
-    message += f"   • Отказов за сезон: {refusals.get('season_refusals', 0)}\n"
-    message += f"   • Доля от всех одобрений: {refusals.get('season_refusal_pct', 0)}%\n"
-    message += f"   • Ответственность судей: {refusals.get('responsibility_label', '—')} ({refusals.get('responsibility_score', 0)} / 100)\n\n"
+    message += _format_refusals(data) + "\n"
     
     # Топ судей
     top_judges = data.get('top_judges', [])
@@ -183,6 +193,7 @@ async def show_detailed_stats(callback_query: types.CallbackQuery):
         # Создаем клавиатуру
         keyboard = InlineKeyboardMarkup(row_width=1)
         keyboard.add(
+            InlineKeyboardButton("🔄 Обновить", callback_data='admin_detailed_stats'),
             InlineKeyboardButton("📊 Основной дашборд", callback_data='admin_dashboard'),
             InlineKeyboardButton("🔙 Админ меню", callback_data='admin_menu')
         )
@@ -251,9 +262,7 @@ def _format_detailed_stats_message(data: dict) -> str:
     refusals = data.get('refusals', {})
     monthly_refusals = refusals.get('monthly', [])
     message += f"🚫 <b>ОТКАЗЫ ПОСЛЕ ОДОБРЕНИЯ (СЕЗОН):</b>\n"
-    message += f"   • Отказов: {refusals.get('season_refusals', 0)}\n"
-    message += f"   • Доля от всех одобрений: {refusals.get('season_refusal_pct', 0)}%\n"
-    message += f"   • Ответственность судей: {refusals.get('responsibility_label', '—')} ({refusals.get('responsibility_score', 0)} / 100)\n"
+    message += _format_refusals(data, detailed=True)
     if monthly_refusals:
         message += "   • По месяцам:\n"
         for month_item in monthly_refusals[:6]:
