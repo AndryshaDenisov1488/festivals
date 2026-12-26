@@ -1,0 +1,6 @@
+# Only the reviewed web template belongs in a source release.
+.[Ee][Nn][Vv] export-ignore
+.[Ee][Nn][Vv].* export-ignore
+**/.[Ee][Nn][Vv]/** export-ignore
+**/.[Ee][Nn][Vv].*/** export-ignore
+web/.env.example -export-ignore
