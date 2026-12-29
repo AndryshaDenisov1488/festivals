@@ -3,6 +3,7 @@
 import { useEffect, useState } from 'react'
 import { useSearchParams } from 'next/navigation'
 import { api } from '@/lib/api'
+import { ListStatus, listParams } from '@/components/ListStatus'
 import MonthFilter, { type MonthFilterValue } from '@/components/MonthFilter'
 
 type Registration = {
@@ -42,12 +43,7 @@ function RegistrationsList({ statusFromUrl }: { statusFromUrl: 'pending' | 'appr
     const { signal } = controller
     const load = () => {
       setLoadError('')
-      const params = new URLSearchParams()
-      if (monthFilter === 'future') params.set('future_only', 'true')
-      else if (monthFilter === 'all') params.set('future_only', 'false')
-      else params.set('month', monthFilter)
-      if (statusFilter) params.set('status', statusFilter)
-      if (search.trim()) params.set('search', search.trim())
+      const params = listParams(monthFilter, search, statusFilter)
       setLoading(true)
       api<Registration[]>(`/api/v1/registrations/my?${params}`, { token, signal })
         .then((items) => { if (!signal.aborted) setItems(items) })
@@ -71,20 +67,8 @@ function RegistrationsList({ statusFromUrl }: { statusFromUrl: 'pending' | 'appr
     }
   }
 
-  if (loadError && !loading) {
-    return (
-      <div role="alert" className="rounded-xl bg-amber-50 p-4 text-amber-900">
-        {loadError} <button type="button" className="min-h-[44px] underline" onClick={() => setReload((n) => n + 1)}>Повторить</button>
-      </div>
-    )
-  }
-
-  if (loading) {
-    return (
-      <div className="flex justify-center py-12">
-        <div className="h-8 w-8 animate-spin rounded-full border-2 border-slate-300 border-t-slate-600" />
-      </div>
-    )
+  if (loading || loadError) {
+    return <ListStatus loading={loading} error={loadError} retry={() => setReload((n) => n + 1)} />
   }
 
   return (

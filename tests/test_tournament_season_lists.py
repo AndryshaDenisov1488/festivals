@@ -1,7 +1,5 @@
 from datetime import date
 
-from test_email_recovery import auth_db
-
 
 def test_api_month_defaults_to_current_season_even_without_future_filter(auth_db, monkeypatch):
     from api.routers import tournaments as routes

@@ -1,6 +1,8 @@
 import importlib.util
 import json
 import subprocess
+
+import pytest
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,7 +36,7 @@ def test_healthy_or_intentionally_stopped_does_not_restart(tmp_path):
     state = tmp_path / 'state.json'
     assert health.check(state, run, now=1000) == 'healthy'
     assert not any('restart' in c for c in calls)
-    assert health.check(state, lambda *a, **k: SimpleNamespace(returncode=3), now=1100) == 'bot_stopped'
+    assert health.check(state, lambda *_args, **_kwargs: SimpleNamespace(returncode=3), now=1100) == 'bot_stopped'
 
 
 def test_failed_restart_has_persisted_cooldown(tmp_path):
@@ -117,37 +119,37 @@ def test_recovery_failure_signals_systemd():
         assert health.exit_code(status) == 0
 
 
-def test_each_recovery_step_signals_and_recovers_dependents_after_cooldown(tmp_path, caplog):
+@pytest.mark.parametrize("failed", ["stop", "restart", "start"])
+def test_each_recovery_step_signals_and_recovers_dependents_after_cooldown(tmp_path, caplog, failed):
     # Test double only. No service manager, curl or real network calls.
-    for failed in ("stop", "restart", "start"):
-        state = tmp_path / (failed + ".json")
-        state.write_text('{"failures":1}')
-        active = {"cursorvpn": True, "tinyproxy-cursorvpn": True, "judges-bot": True}
-        calls = []
-        outage = True
+    state = tmp_path / (failed + ".json")
+    state.write_text('{"failures":1}')
+    active = {"cursorvpn": True, "tinyproxy-cursorvpn": True, "judges-bot": True}
+    calls = []
+    outage = True
 
-        def run(command, **kwargs):
-            nonlocal outage
-            if command[0] == "curl":
-                ok = not outage and all(active.values())
-                return SimpleNamespace(returncode=0 if ok else 1, stdout="302" if ok else "")
-            op, service = command[1], command[-1]
-            if op == "is-active":
-                return SimpleNamespace(returncode=0 if active[service] else 3)
-            calls.append((op, service))
-            if op == failed and outage:
-                raise subprocess.CalledProcessError(1, command)
-            active[service] = op != "stop"
-            return SimpleNamespace(returncode=0)
+    def run(command, **kwargs):
+        nonlocal outage
+        if command[0] == "curl":
+            ok = not outage and all(active.values())
+            return SimpleNamespace(returncode=0 if ok else 1, stdout="302" if ok else "")
+        op, service = command[1], command[-1]
+        if op == "is-active":
+            return SimpleNamespace(returncode=0 if active[service] else 3)
+        calls.append((op, service))
+        if op == failed and outage:
+            raise subprocess.CalledProcessError(1, command)
+        active[service] = op != "stop"
+        return SimpleNamespace(returncode=0)
 
-        caplog.clear()
-        assert health.exit_code(health.check(state, run, now=1000, sleep=lambda _: None)) == 1
-        assert "recovery_failed" in caplog.text and active["judges-bot"]
-        assert ("start", "tinyproxy-cursorvpn") in calls
-        attempts = len(calls)
-        assert health.check(state, run, now=1020) == "unreachable"
-        assert len(calls) == attempts
-        outage = False
-        assert health.check(state, run, now=1200, sleep=lambda _: None) in ("healthy", "recovered")
-        assert all(active.values())
-        assert not any(service == "judges-bot" for _, service in calls)
+    caplog.clear()
+    assert health.exit_code(health.check(state, run, now=1000, sleep=lambda _: None)) == 1
+    assert "recovery_failed" in caplog.text and active["judges-bot"]
+    assert ("start", "tinyproxy-cursorvpn") in calls
+    attempts = len(calls)
+    assert health.check(state, run, now=1020) == "unreachable"
+    assert len(calls) == attempts
+    outage = False
+    assert health.check(state, run, now=1200, sleep=lambda _: None) in ("healthy", "recovered")
+    assert all(active.values())
+    assert not any(service == "judges-bot" for _, service in calls)

@@ -138,6 +138,29 @@ export default function ProfilePage() {
 
   const inputClass = "min-h-[44px] w-full rounded-lg border border-slate-300 px-3 py-2.5 text-slate-800 placeholder:text-slate-400 focus:border-slate-500 focus:outline-none focus:ring-1 focus:ring-slate-500 disabled:opacity-50"
 
+  const passwordActions = (close: () => void) => (
+    <>
+      {passwordError && <p className="text-sm text-red-600">{passwordError}</p>}
+      <div className="flex gap-2">
+        <button
+          type="submit"
+          disabled={passwordSaving}
+          className="min-h-[44px] flex-1 rounded-lg bg-slate-800 py-2.5 font-medium text-white hover:bg-slate-700 disabled:opacity-50"
+        >
+          {passwordSaving ? 'Сохранение...' : 'Сохранить'}
+        </button>
+        <button
+          type="button"
+          onClick={() => close()}
+          disabled={passwordSaving}
+          className="min-h-[44px] rounded-lg border border-slate-300 px-4 py-2.5 hover:bg-slate-50 disabled:opacity-50"
+        >
+          Отмена
+        </button>
+      </div>
+    </>
+  )
+
   return (
     <div>
       <h1 className="mb-4 text-xl font-semibold text-slate-800 md:mb-6 md:text-2xl">Профиль</h1>
@@ -352,24 +375,7 @@ export default function ProfilePage() {
                   autoComplete="new-password"
                 />
               </div>
-              {passwordError && <p className="text-sm text-red-600">{passwordError}</p>}
-              <div className="flex gap-2">
-                <button
-                  type="submit"
-                  disabled={passwordSaving}
-                  className="min-h-[44px] flex-1 rounded-lg bg-slate-800 py-2.5 font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-                >
-                  {passwordSaving ? 'Сохранение...' : 'Сохранить'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowSetPasswordModal(false)}
-                  disabled={passwordSaving}
-                  className="min-h-[44px] rounded-lg border border-slate-300 px-4 py-2.5 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  Отмена
-                </button>
-              </div>
+              {passwordActions(() => setShowSetPasswordModal(false))}
             </form>
           </div>
         </div>
@@ -434,24 +440,7 @@ export default function ProfilePage() {
                   autoComplete="new-password"
                 />
               </div>
-              {passwordError && <p className="text-sm text-red-600">{passwordError}</p>}
-              <div className="flex gap-2">
-                <button
-                  type="submit"
-                  disabled={passwordSaving}
-                  className="min-h-[44px] flex-1 rounded-lg bg-slate-800 py-2.5 font-medium text-white hover:bg-slate-700 disabled:opacity-50"
-                >
-                  {passwordSaving ? 'Сохранение...' : 'Сохранить'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setShowPasswordModal(false)}
-                  disabled={passwordSaving}
-                  className="min-h-[44px] rounded-lg border border-slate-300 px-4 py-2.5 hover:bg-slate-50 disabled:opacity-50"
-                >
-                  Отмена
-                </button>
-              </div>
+              {passwordActions(() => setShowPasswordModal(false))}
             </form>
           </div>
         </div>

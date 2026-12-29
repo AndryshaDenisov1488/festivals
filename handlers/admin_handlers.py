@@ -142,48 +142,29 @@ async def process_add_tournament_date(message: types.Message, state: FSMContext)
     await AddTournament.next()
 
 
+async def _shift_calendar(callback_query, data):
+    previous = data.startswith("cal_prev_")
+    shift = prev_month if previous else next_month
+    try:
+        _, _, year, month = data.split("_")
+        y, m = int(year), int(month)
+        if not (1 <= m <= 12) or y < 2020:
+            raise ValueError("Invalid date values")
+        await callback_query.message.edit_reply_markup(build_calendar(shift(y, m)))
+        return await callback_query.answer()
+    except Exception:
+        logger.exception("Calendar navigation failed for %s", data)
+        direction = "назад" if previous else "вперёд"
+        return await callback_query.answer(f"⚠️ Ошибка листания {direction}", show_alert=True)
+
+
 async def calendar_callbacks(callback_query: types.CallbackQuery, state: FSMContext):
     data = (callback_query.data or "").strip()
     uid = callback_query.from_user.id
     logger.info("[calendar_callbacks] data=%s user=%s", data, uid)
 
-    if data.startswith("cal_prev_"):
-        try:
-            parts = data.split("_")
-            if len(parts) != 4:
-                raise ValueError("Invalid callback data format")
-            _, _, y, m = parts
-            y, m = int(y), int(m)
-            if not (1 <= m <= 12) or y < 2020:
-                raise ValueError("Invalid date values")
-            ny, nm = prev_month(y, m)
-            await callback_query.message.edit_reply_markup(build_calendar((ny, nm)))
-            return await callback_query.answer()
-        except (ValueError, IndexError) as e:
-            logger.error(f"cal_prev failed: {data}, error: {e}")
-            return await callback_query.answer("⚠️ Ошибка листания назад", show_alert=True)
-        except Exception:
-            logger.exception("cal_prev failed")
-            return await callback_query.answer("⚠️ Ошибка листания назад", show_alert=True)
-
-    if data.startswith("cal_next_"):
-        try:
-            parts = data.split("_")
-            if len(parts) != 4:
-                raise ValueError("Invalid callback data format")
-            _, _, y, m = parts
-            y, m = int(y), int(m)
-            if not (1 <= m <= 12) or y < 2020:
-                raise ValueError("Invalid date values")
-            ny, nm = next_month(y, m)
-            await callback_query.message.edit_reply_markup(build_calendar((ny, nm)))
-            return await callback_query.answer()
-        except (ValueError, IndexError) as e:
-            logger.error(f"cal_next failed: {data}, error: {e}")
-            return await callback_query.answer("⚠️ Ошибка листания вперёд", show_alert=True)
-        except Exception:
-            logger.exception("cal_next failed")
-            return await callback_query.answer("⚠️ Ошибка листания вперёд", show_alert=True)
+    if data.startswith(("cal_prev_", "cal_next_")):
+        return await _shift_calendar(callback_query, data)
 
     # Выбор дня — НОВЫЙ формат
     if data.startswith("cal_pick_"):
@@ -1031,7 +1012,7 @@ async def admin_earnings_monthly(callback_query: types.CallbackQuery):
             "📅 Выберите месяц для просмотра заработка:",
             reply_markup=month_selection_earnings_keyboard(month_list)
         )
-    except SQLAlchemyError as e:
+    except SQLAlchemyError:
         logger.exception("DB error in admin_earnings_monthly")
         await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
     finally:
@@ -1062,7 +1043,7 @@ async def admin_earnings_yearly(callback_query: types.CallbackQuery):
             "📆 Выберите год для просмотра заработка:",
             reply_markup=year_selection_earnings_keyboard(year_list)
         )
-    except SQLAlchemyError as e:
+    except SQLAlchemyError:
         logger.exception("DB error in admin_earnings_yearly")
         await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
     finally:
@@ -1117,7 +1098,7 @@ async def admin_earnings_seasonal(callback_query: types.CallbackQuery):
         for part in chunks:
             await callback_query.message.answer(part, parse_mode=ParseMode.HTML)
             
-    except SQLAlchemyError as e:
+    except SQLAlchemyError:
         logger.exception("DB error in admin_earnings_seasonal")
         await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
     finally:
@@ -1400,7 +1381,7 @@ async def process_earnings_month(callback_query: types.CallbackQuery):
         for part in chunks:
             await callback_query.message.answer(part, parse_mode=ParseMode.HTML)
             
-    except SQLAlchemyError as e:
+    except SQLAlchemyError:
         logger.exception("DB error in process_earnings_month")
         await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
     finally:
@@ -1452,7 +1433,7 @@ async def process_earnings_year(callback_query: types.CallbackQuery):
         for part in chunks:
             await callback_query.message.answer(part, parse_mode=ParseMode.HTML)
             
-    except SQLAlchemyError as e:
+    except SQLAlchemyError:
         logger.exception("DB error in process_earnings_year")
         await callback_query.message.answer("❌ Произошла ошибка. Попробуйте позже.")
     finally:

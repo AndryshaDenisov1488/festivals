@@ -8,6 +8,8 @@ description: >-
 
 # Judges Bot v2 — Ultra Skill
 
+API использует PyJWT для HS256. Перед обновлением проверьте зависимости в requirements.txt.
+
 ## ОБЯЗАТЕЛЬНО ПЕРВЫМ ДЕЛОМ
 
 1. **[reference.md](reference.md)** — актуальные дополнения и исторический снимок:

@@ -589,6 +589,33 @@ export default function AdminPage() {
     )
   }
 
+  const tournamentFields = (creating: boolean) => (
+    <>
+      <div>
+        <label className="mb-1 block text-sm text-slate-600">Название</label>
+        <input value={tournamentForm.name} onChange={(e) => setTournamentForm((f) => ({ ...f, name: e.target.value }))} placeholder={creating ? "Арена Плей Север" : undefined} className="w-full rounded-lg border px-3 py-2" />
+      </div>
+      <div>
+        <label className="mb-1 block text-sm text-slate-600">Дата</label>
+        <input
+          type="date"
+          value={tournamentForm.date}
+          onChange={(e) => {
+            const dateVal = e.target.value
+            setTournamentForm((f) => ({ ...f, date: dateVal, month: getMonthFromDate(dateVal) }))
+          }}
+          className="w-full rounded-lg border px-3 py-2"
+        />
+      </div>
+      <div>
+        <label className="mb-1 block text-sm text-slate-600">Месяц (автоматически из даты)</label>
+        <select value={tournamentForm.month || (creating ? getDefaultMonth() : "")} onChange={(e) => setTournamentForm((f) => ({ ...f, month: e.target.value }))} className="w-full rounded-lg border px-3 py-2">
+          {MONTH_NAMES.map((m) => <option key={m} value={m}>{m}</option>)}
+        </select>
+      </div>
+    </>
+  )
+
   return (
     <div className="space-y-8">
       {activeTab === 'broadcast' && errors.broadcast && <div role="alert">{errors.broadcast}</div>}
@@ -1435,28 +1462,7 @@ export default function AdminPage() {
           <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
             <h3 className="mb-4 font-semibold text-slate-800">Создать турнир</h3>
             <div className="space-y-3">
-              <div>
-                <label className="mb-1 block text-sm text-slate-600">Название</label>
-                <input value={tournamentForm.name} onChange={(e) => setTournamentForm((f) => ({ ...f, name: e.target.value }))} placeholder="Арена Плей Север" className="w-full rounded-lg border px-3 py-2" />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm text-slate-600">Дата</label>
-                <input
-                  type="date"
-                  value={tournamentForm.date}
-                  onChange={(e) => {
-                    const dateVal = e.target.value
-                    setTournamentForm((f) => ({ ...f, date: dateVal, month: getMonthFromDate(dateVal) }))
-                  }}
-                  className="w-full rounded-lg border px-3 py-2"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm text-slate-600">Месяц (автоматически из даты)</label>
-                <select value={tournamentForm.month || getDefaultMonth()} onChange={(e) => setTournamentForm((f) => ({ ...f, month: e.target.value }))} className="w-full rounded-lg border px-3 py-2">
-                  {MONTH_NAMES.map((m) => <option key={m} value={m}>{m}</option>)}
-                </select>
-              </div>
+              {tournamentFields(true)}
             </div>
             <div className="mt-4 flex gap-2">
               <button
@@ -1477,28 +1483,7 @@ export default function AdminPage() {
           <div className="w-full max-w-md rounded-xl bg-white p-6 shadow-xl" onClick={(e) => e.stopPropagation()}>
             <h3 className="mb-4 font-semibold text-slate-800">Изменить турнир</h3>
             <div className="space-y-3">
-              <div>
-                <label className="mb-1 block text-sm text-slate-600">Название</label>
-                <input value={tournamentForm.name} onChange={(e) => setTournamentForm((f) => ({ ...f, name: e.target.value }))} className="w-full rounded-lg border px-3 py-2" />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm text-slate-600">Дата</label>
-                <input
-                  type="date"
-                  value={tournamentForm.date}
-                  onChange={(e) => {
-                    const dateVal = e.target.value
-                    setTournamentForm((f) => ({ ...f, date: dateVal, month: getMonthFromDate(dateVal) }))
-                  }}
-                  className="w-full rounded-lg border px-3 py-2"
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-sm text-slate-600">Месяц (автоматически из даты)</label>
-                <select value={tournamentForm.month} onChange={(e) => setTournamentForm((f) => ({ ...f, month: e.target.value }))} className="w-full rounded-lg border px-3 py-2">
-                  {MONTH_NAMES.map((m) => <option key={m} value={m}>{m}</option>)}
-                </select>
-              </div>
+              {tournamentFields(false)}
             </div>
             <div className="mt-4 flex gap-2">
               <button onClick={handleSaveTournament} className="rounded-lg bg-slate-800 px-4 py-2 text-white hover:bg-slate-700">Сохранить</button>

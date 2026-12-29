@@ -735,7 +735,6 @@ async def process_cancel_reg_id(callback_query: types.CallbackQuery):
             return
 
         t = registration.tournament
-        user = registration.user
         keyboard = InlineKeyboardMarkup(row_width=2)
         keyboard.add(
             InlineKeyboardButton("✅ Да", callback_data=f'confirm_cancel_{reg_id}'),
@@ -911,8 +910,7 @@ async def process_my_earnings(callback_query: types.CallbackQuery, state: FSMCon
     )
     await callback_query.answer()
 
-async def process_earnings_detailed(callback_query: types.CallbackQuery, state: FSMContext):
-    """Подробная информация о заработке"""
+async def _load_earnings(callback_query: types.CallbackQuery, state: FSMContext):
     # Новый выбор не должен подтверждать сумму прошлого ввода.
     current_state = await state.get_state()
     if current_state and current_state.startswith(("PaymentAmount:", "ManualPaymentInput:", "CorrectEarnings:")):
@@ -925,11 +923,18 @@ async def process_earnings_detailed(callback_query: types.CallbackQuery, state: 
     
     payment_system = get_payment_system(callback_query.bot)
     try:
-        earnings_data = payment_system.get_judge_earnings(callback_query.from_user.id)
+        return payment_system.get_judge_earnings(callback_query.from_user.id)
     except Exception:
         await callback_query.answer("Не удалось загрузить заработок. Попробуйте позже.", show_alert=True)
+        return None
+
+
+async def process_earnings_detailed(callback_query: types.CallbackQuery, state: FSMContext):
+    """Подробная информация о заработке"""
+    earnings_data = await _load_earnings(callback_query, state)
+    if earnings_data is None:
         return
-    
+
     if earnings_data['total_tournaments'] == 0:
         await callback_query.message.answer(
             "📊 <b>Заработок подробно</b>\n\n"
@@ -984,22 +989,10 @@ async def process_earnings_detailed(callback_query: types.CallbackQuery, state: 
 
 async def process_earnings_summary(callback_query: types.CallbackQuery, state: FSMContext):
     """Краткий обзор заработка"""
-    # Новый выбор не должен подтверждать сумму прошлого ввода.
-    current_state = await state.get_state()
-    if current_state and current_state.startswith(("PaymentAmount:", "ManualPaymentInput:", "CorrectEarnings:")):
-        from utils.fsm_guard import get_fsm_guard
-        fsm_guard = get_fsm_guard()
-        fsm_guard.end_session(callback_query.from_user.id)
-        await state.finish()
-    from services.payment_system import get_payment_system
-    
-    payment_system = get_payment_system(callback_query.bot)
-    try:
-        earnings_data = payment_system.get_judge_earnings(callback_query.from_user.id)
-    except Exception:
-        await callback_query.answer("Не удалось загрузить заработок. Попробуйте позже.", show_alert=True)
+    earnings_data = await _load_earnings(callback_query, state)
+    if earnings_data is None:
         return
-    
+
     if earnings_data['total_tournaments'] == 0:
         await callback_query.message.answer(
             "📈 <b>Краткий обзор</b>\n\n"

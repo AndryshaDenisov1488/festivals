@@ -1,7 +1,7 @@
 # utils/error_monitor.py
 import logging
 import traceback
-from datetime import datetime, timezone
+from datetime import datetime
 from aiogram import Bot
 from config import CHANNEL_ID, ENABLE_ERROR_MONITORING
 import pytz
@@ -28,7 +28,7 @@ class ErrorMonitor:
             error_message = str(error)
             
             # Формируем сообщение об ошибке
-            message = f"🚨 <b>КРИТИЧЕСКАЯ ОШИБКА</b>\n\n"
+            message = "🚨 <b>КРИТИЧЕСКАЯ ОШИБКА</b>\n\n"
             message += f"⏰ Время: {error_time}\n"
             message += f"🔍 Тип: {error_type}\n"
             message += f"📝 Сообщение: {error_message}\n"
@@ -72,7 +72,7 @@ class ErrorMonitor:
             msk_tz = pytz.timezone('Europe/Moscow')
             warning_time = datetime.now(msk_tz).strftime("%d.%m.%Y %H:%M:%S")
             
-            warning_message = f"⚠️ <b>ПРЕДУПРЕЖДЕНИЕ</b>\n\n"
+            warning_message = "⚠️ <b>ПРЕДУПРЕЖДЕНИЕ</b>\n\n"
             warning_message += f"⏰ Время: {warning_time}\n"
             warning_message += f"📝 Сообщение: {message}\n"
             

@@ -1,29 +1,6 @@
-import importlib
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker
-
-
-@pytest.fixture
-def auth_db(monkeypatch, tmp_path):
-    monkeypatch.setenv("BOT_TOKEN", "12345:unused-test-token")
-    monkeypatch.setenv("ADMIN_IDS", "123")
-    monkeypatch.setenv("CHANNEL_ID", "123")
-    monkeypatch.setenv("JWT_SECRET", "isolated-test-signing-secret-at-least-32-bytes")
-    auth = importlib.import_module("api.routers.auth")
-    from models import Base, User
-    engine = create_engine("sqlite:///" + str(tmp_path / "auth.db"))
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine, expire_on_commit=False)
-    monkeypatch.setattr(auth, "SessionLocal", factory)
-    with factory() as db:
-        db.add(User(user_id=123, first_name="Имя", last_name="Фамилия", function="Судья", category="1", email="judge@example.com",
-                    email_verified=False, email_verification_code="long-random-token123", email_verification_expires_at=None))
-        db.commit()
-    yield auth, factory, User
-    engine.dispose()
 
 
 def test_recovery_confirms_and_consumes_once(auth_db):
@@ -58,7 +35,7 @@ def test_resend_failure_restores_and_success_is_idempotent(auth_db, tmp_path):
     from maintenance.recover_email_20261106 import recover
     _, factory, User = auth_db
     receipt = tmp_path / "receipt.json"
-    assert recover(factory, lambda *a: False, User, [123], receipt, "https://example.com", True)[0]["status"] == "failed"
+    assert recover(factory, lambda *_args: False, User, [123], receipt, "https://example.com", True)[0]["status"] == "failed"
     with factory() as db:
         assert db.get(User, 123).email_verification_code == "long-random-token123"
     messages = []
@@ -77,7 +54,7 @@ def test_mail_failures_are_reported(monkeypatch):
     monkeypatch.setattr(mail, "SMTP_HOST", "smtp.example.com")
     monkeypatch.setattr(mail, "SMTP_FROM", "sender@example.com")
     monkeypatch.setattr(mail, "SMTP_PORT", 465)
-    def fail(*a, **kw):
+    def fail(*_args, **_kwargs):
         raise TimeoutError("test timeout")
     monkeypatch.setattr(mail.smtplib, "SMTP_SSL", fail)
     assert mail.send_login_code_email("judge@example.com", "123456") is False

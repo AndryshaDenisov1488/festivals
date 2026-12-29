@@ -77,7 +77,7 @@ def _format_dashboard_message(data: dict) -> str:
     
     # Судьи
     judges = data.get('judges', {})
-    message += f"👥 <b>СУДЬИ:</b>\n"
+    message += "👥 <b>СУДЬИ:</b>\n"
     message += f"   • Всего: {judges.get('total', 0)}\n"
     message += f"   • Активных: {judges.get('active', 0)}\n"
     message += f"   • Новых в месяце: {judges.get('new_this_month', 0)}\n"
@@ -87,7 +87,7 @@ def _format_dashboard_message(data: dict) -> str:
     
     # Турниры
     tournaments = data.get('tournaments', {})
-    message += f"🏆 <b>ТУРНИРЫ:</b>\n"
+    message += "🏆 <b>ТУРНИРЫ:</b>\n"
     message += f"   • В сезоне: {tournaments.get('total_season', 0)}\n"
     message += f"   • Прошло: {tournaments.get('past', 0)}\n"
     message += f"   • Запланировано: {tournaments.get('planned', 0)}\n"
@@ -98,13 +98,13 @@ def _format_dashboard_message(data: dict) -> str:
     
     # Заявки
     registrations = data.get('registrations', {})
-    message += f"📝 <b>ЗАЯВКИ:</b>\n"
+    message += "📝 <b>ЗАЯВКИ:</b>\n"
     message += f"   • Ожидают: {registrations.get('pending', 0)}\n"
     message += "   • Даты решений и подачи заявок не записываются.\n\n"
 
     # Финансы
     finances = data.get('finances', {})
-    message += f"💰 <b>ФИНАНСЫ:</b>\n"
+    message += "💰 <b>ФИНАНСЫ:</b>\n"
     if not finances:
         message += "Финансовая статистика недоступна. Обновите сводку позже.\n\n"
     else:
@@ -115,19 +115,19 @@ def _format_dashboard_message(data: dict) -> str:
 
     # Активность
     activity = data.get('activity', {})
-    message += f"📈 <b>АКТИВНОСТЬ:</b>\n"
+    message += "📈 <b>АКТИВНОСТЬ:</b>\n"
     message += f"   • Заявок на турниры последних 7 дней: {activity.get('registrations_week', 0)}\n"
     message += f"   • Заявок на турниры этого месяца по сегодня: {activity.get('registrations_month', 0)}\n"
     message += f"   • Популярный день: {activity.get('popular_day', '—')}\n\n"
 
     # Отказы судей после одобрения
-    message += f"🚫 <b>ОТКАЗЫ ПОСЛЕ ОДОБРЕНИЯ:</b>\n"
+    message += "🚫 <b>ОТКАЗЫ ПОСЛЕ ОДОБРЕНИЯ:</b>\n"
     message += _format_refusals(data) + "\n"
     
     # Топ судей
     top_judges = data.get('top_judges', [])
     if top_judges:
-        message += f"🔥 <b>ТОП-3 СУДЕЙ ПО ЗАРАБОТКУ:</b>\n"
+        message += "🔥 <b>ТОП-3 СУДЕЙ ПО ЗАРАБОТКУ:</b>\n"
         for i, judge in enumerate(top_judges[:3], 1):
             message += f"   {i}. {judge.get('name', '—')} - {judge.get('amount', 0):,.0f} руб. ({judge.get('tournaments', 0)} турниров)\n"
         message += "\n"
@@ -135,7 +135,7 @@ def _format_dashboard_message(data: dict) -> str:
     # Предупреждения
     alerts = data.get('alerts', [])
     if alerts:
-        message += f"🚨 <b>УВЕДОМЛЕНИЯ:</b>\n"
+        message += "🚨 <b>УВЕДОМЛЕНИЯ:</b>\n"
         for alert in alerts:
             message += f"   {alert.get('message', '—')}\n"
         message += "\n"
@@ -220,7 +220,7 @@ def _format_detailed_stats_message(data: dict) -> str:
     
     # Детальная статистика по судьям
     judges = data.get('judges', {})
-    message += f"👥 <b>ДЕТАЛЬНАЯ СТАТИСТИКА СУДЕЙ:</b>\n"
+    message += "👥 <b>ДЕТАЛЬНАЯ СТАТИСТИКА СУДЕЙ:</b>\n"
     message += f"   • Всего зарегистрировано: {judges.get('total', 0)}\n"
     message += f"   • Активных в сезоне: {judges.get('active', 0)}\n"
     message += f"   • Новых в этом месяце: {judges.get('new_this_month', 0)}\n"
@@ -231,7 +231,7 @@ def _format_detailed_stats_message(data: dict) -> str:
     
     # Детальная статистика по турнирам
     tournaments = data.get('tournaments', {})
-    message += f"🏆 <b>ДЕТАЛЬНАЯ СТАТИСТИКА ТУРНИРОВ:</b>\n"
+    message += "🏆 <b>ДЕТАЛЬНАЯ СТАТИСТИКА ТУРНИРОВ:</b>\n"
     message += f"   • Всего в сезоне: {tournaments.get('total_season', 0)}\n"
     message += f"   • Прошло: {tournaments.get('past', 0)}\n"
     message += f"   • Запланировано: {tournaments.get('planned', 0)}\n"
@@ -240,7 +240,7 @@ def _format_detailed_stats_message(data: dict) -> str:
 
     # Детальная финансовая статистика
     finances = data.get('finances', {})
-    message += f"💰 <b>ДЕТАЛЬНАЯ ФИНАНСОВАЯ СТАТИСТИКА:</b>\n"
+    message += "💰 <b>ДЕТАЛЬНАЯ ФИНАНСОВАЯ СТАТИСТИКА:</b>\n"
     if not finances:
         message += "Финансовая статистика недоступна. Обновите сводку позже.\n\n"
     else:
@@ -253,7 +253,7 @@ def _format_detailed_stats_message(data: dict) -> str:
     # Топ судей (расширенный)
     top_judges = data.get('top_judges', [])
     if top_judges:
-        message += f"🔥 <b>ТОП-5 СУДЕЙ ПО ЗАРАБОТКУ:</b>\n"
+        message += "🔥 <b>ТОП-5 СУДЕЙ ПО ЗАРАБОТКУ:</b>\n"
         for i, judge in enumerate(top_judges, 1):
             message += f"   {i}. {judge.get('name', '—')}\n"
             message += f"      💰 {judge.get('amount', 0):,.0f} руб. ({judge.get('tournaments', 0)} турниров)\n"
@@ -261,7 +261,7 @@ def _format_detailed_stats_message(data: dict) -> str:
 
     refusals = data.get('refusals', {})
     monthly_refusals = refusals.get('monthly', [])
-    message += f"🚫 <b>ОТКАЗЫ ПОСЛЕ ОДОБРЕНИЯ (СЕЗОН):</b>\n"
+    message += "🚫 <b>ОТКАЗЫ ПОСЛЕ ОДОБРЕНИЯ (СЕЗОН):</b>\n"
     message += _format_refusals(data, detailed=True)
     if monthly_refusals:
         message += "   • По месяцам:\n"

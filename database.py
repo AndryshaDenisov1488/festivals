@@ -48,7 +48,7 @@ engine = create_engine(
 # Для SQLite — ставим полезные PRAGMA на каждом подключении
 if IS_SQLITE:
     @event.listens_for(engine, "connect")
-    def _set_sqlite_pragma(dbapi_connection, connection_record):
+    def _set_sqlite_pragma(dbapi_connection, _connection_record):
         cursor = dbapi_connection.cursor()
         cursor.execute("PRAGMA foreign_keys = ON;")
         # ждём блокировку до 5 сек, чтобы реже ловить "database is locked"

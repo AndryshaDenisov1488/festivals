@@ -11,8 +11,8 @@ class ProfileUpdateIn(BaseModel):
     category: str
 
     @field_validator("first_name", "last_name")
-    @classmethod
-    def validate_name(cls, v: str) -> str:
+    @staticmethod
+    def validate_name(v: str) -> str:
         v = v.strip().replace("\t", " ").replace("\n", " ")
         while "  " in v:
             v = v.replace("  ", " ")
@@ -24,16 +24,16 @@ class ProfileUpdateIn(BaseModel):
         return v
 
     @field_validator("function")
-    @classmethod
-    def validate_function(cls, v: str) -> str:
+    @staticmethod
+    def validate_function(v: str) -> str:
         v = v.strip()
         if len(v) < 2:
             raise ValueError("Функция должна быть не менее 2 символов")
         return v
 
     @field_validator("category")
-    @classmethod
-    def validate_category(cls, v: str) -> str:
+    @staticmethod
+    def validate_category(v: str) -> str:
         v = v.strip()
         if not v:
             raise ValueError("Категория не может быть пустой")

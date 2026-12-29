@@ -5,7 +5,7 @@ import string
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import HTMLResponse
-from jose import jwt
+import jwt
 from passlib.context import CryptContext
 from sqlalchemy.orm import Session
 

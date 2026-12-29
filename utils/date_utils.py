@@ -1,5 +1,5 @@
 """Дата «сегодня» в московском времени — для корректной фильтрации «будущих» турниров."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from typing import Iterable, List, TypeVar
 
 import pytz

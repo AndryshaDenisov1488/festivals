@@ -21,9 +21,7 @@ TABLES = {*KEYS, "users", "alembic_version"}
 MONTHS = {11: "Ноябрь", 12: "Декабрь"}
 
 
-def build(source: Path, destination: Path, manifest: Path) -> dict:
-    if destination.exists():
-        raise ValueError("Destination already exists; refusing to overwrite")
+def _load_schedule(manifest: Path):
     records = json.loads(manifest.read_text(encoding="utf-8"))
     if not records:
         raise ValueError("Empty schedule")
@@ -38,7 +36,29 @@ def build(source: Path, destination: Path, manifest: Path) -> dict:
         if key in seen:
             raise ValueError("Duplicate tournament")
         seen.add(key)
+    return records
 
+
+def _create_schema(dst, schema):
+    for kind, name, sql in schema:
+        if kind == "table" and name in KEYS:
+            key = KEYS[name]
+            sql, count = re.subn(
+                rf"\b{key}\s+INTEGER\s+NOT NULL",
+                f"{key} INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT", sql, count=1,
+            )
+            if count != 1:
+                raise ValueError(f"Unexpected primary key definition: {name}")
+            sql, count = re.subn(rf",\s*PRIMARY KEY \({key}\)", "", sql, count=1)
+            if count != 1:
+                raise ValueError(f"Unexpected primary key constraint: {name}")
+        dst.execute(sql)
+
+
+def build(source: Path, destination: Path, manifest: Path) -> dict:
+    if destination.exists():
+        raise ValueError("Destination already exists; refusing to overwrite")
+    records = _load_schedule(manifest)
     with sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True) as src:
         if src.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
             raise ValueError("Source integrity check failed")
@@ -58,19 +78,7 @@ def build(source: Path, destination: Path, manifest: Path) -> dict:
                 raise ValueError("Reserved ID range overlaps source")
         try:
             with sqlite3.connect(destination) as dst:
-                for kind, name, sql in schema:
-                    if kind == "table" and name in KEYS:
-                        key = KEYS[name]
-                        sql, count = re.subn(
-                            rf"\b{key}\s+INTEGER\s+NOT NULL",
-                            f"{key} INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT", sql, count=1,
-                        )
-                        if count != 1:
-                            raise ValueError(f"Unexpected primary key definition: {name}")
-                        sql, count = re.subn(rf",\s*PRIMARY KEY \({key}\)", "", sql, count=1)
-                        if count != 1:
-                            raise ValueError(f"Unexpected primary key constraint: {name}")
-                    dst.execute(sql)
+                _create_schema(dst, schema)
                 dst.executemany("INSERT INTO alembic_version VALUES (?)", versions)
                 for table in KEYS:
                     dst.execute("INSERT INTO sqlite_sequence(name, seq) VALUES (?, ?)", (table, ID_FLOOR))

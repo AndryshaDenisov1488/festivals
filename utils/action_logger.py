@@ -76,7 +76,7 @@ class ActionLogger:
             message += f"📊 Статус: {status}\n"
             
             if details:
-                message += f"\n📝 Детали:\n"
+                message += "\n📝 Детали:\n"
                 for key, value in details.items():
                     message += f"• <b>{key}:</b> {value}\n"
             
